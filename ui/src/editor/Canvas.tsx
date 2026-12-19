@@ -1,3 +1,4 @@
+import { orient } from '../frame'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent, MutableRefObject } from 'react'
 import { Crosshair, Minus, Plus, Scan } from 'lucide-react'
@@ -61,7 +62,14 @@ function Shape({ o, b, z, active }: { o: Item; b: Building; z: number; active: b
       ) : structural(o) || o.polygon?.length ? (
         <>
           <polygon points={points} fill={active ? '#e7efff' : k === 'corridor' ? '#edf1f7' : '#fff'} />
-          <text x={o.x} y={o.y} fontSize={Math.min(0.6, 15 * t)} stroke="none" fill="#435676">
+          <text
+            transform={`rotate(${b.bearing} ${o.x} ${o.y})`}
+            x={o.x}
+            y={o.y}
+            fontSize={Math.min(0.6, 15 * t)}
+            stroke="none"
+            fill="#435676"
+          >
             {o.name}
           </text>
         </>
@@ -80,7 +88,7 @@ function Shape({ o, b, z, active }: { o: Item; b: Building; z: number; active: b
               />
               <ellipse rx={w * 0.44} ry={h * 0.46} fill={active ? '#1737ab' : '#4770cc'} stroke="white" />
               <text
-                transform={`rotate(${-(o.angle || 0)})`}
+                transform={`rotate(${b.bearing - (o.angle || 0)})`}
                 fill="#fff"
                 stroke="none"
                 fontSize={Math.min(w, h) * 0.47}
@@ -111,7 +119,15 @@ function Shape({ o, b, z, active }: { o: Item; b: Building; z: number; active: b
           ) : (
             <>
               <rect x={-w / 2} y={-h / 2} width={w} height={h} rx=".08" fill={color} />
-              <Icon x={-size / 2} y={-size / 2} width={size} height={size} stroke="white" strokeWidth={2} />
+              <Icon
+                transform={`rotate(${b.bearing - (o.angle || 0)})`}
+                x={-size / 2}
+                y={-size / 2}
+                width={size}
+                height={size}
+                stroke="white"
+                strokeWidth={2}
+              />
             </>
           )}
           {active && (
@@ -181,7 +197,7 @@ export default function Canvas({
   )
   const selectedIds = useMemo(() => new Set(ids), [ids])
   const visible = useMemo(() => {
-    const within = inView(camera, (w + 40) / z, (h + 40) / z)
+    const within = inView(camera, (Math.hypot(w, h) + 60) / z, (Math.hypot(w, h) + 60) / z)
     const walls: Item[] = [],
       shapes: Item[] = []
     for (const o of floor) {
@@ -196,15 +212,17 @@ export default function Canvas({
   const world = (p: Point) => ({ x: camera.x + (p.x - w / 2) / z, y: camera.y + (p.y - h / 2) / z })
   const pixel = (e: { clientX: number; clientY: number }) => {
     const r = ref.current!.getBoundingClientRect()
-    return { x: e.clientX - r.left, y: e.clientY - r.top }
+    return plus(
+      { x: w / 2, y: h / 2 },
+      orient({ x: e.clientX - r.left - w / 2, y: e.clientY - r.top - h / 2 }, b.bearing)
+    )
   }
   function fit(selection = false) {
     const points = floor.filter((o) => !selection || ids.includes(o.id)).flatMap(outline)
-    const box = bounds(points)
+    const box = bounds(points.map((p) => orient(p, -b.bearing)))
     const r = ref.current!.getBoundingClientRect()
     set({
-      x: box.x,
-      y: box.y,
+      ...orient(box, b.bearing),
       z: clamp(Math.min((r.width - 72) / Math.max(3, box.w), (r.height - 90) / Math.max(3, box.h))),
     })
   }
@@ -340,15 +358,15 @@ export default function Canvas({
           </pattern>
         </defs>
         <g
-          transform={`translate(${w / 2} ${h / 2}) scale(${z}) translate(${-camera.x} ${-camera.y})`}
+          transform={`translate(${w / 2} ${h / 2}) scale(${z}) rotate(${-b.bearing}) translate(${-camera.x} ${-camera.y})`}
           textAnchor="middle"
           dominantBaseline="central"
         >
           <rect
-            x={camera.x - w / z}
-            y={camera.y - h / z}
-            width={(2 * w) / z}
-            height={(2 * h) / z}
+            x={camera.x - Math.hypot(w, h) / z}
+            y={camera.y - Math.hypot(w, h) / z}
+            width={(2 * Math.hypot(w, h)) / z}
+            height={(2 * Math.hypot(w, h)) / z}
             fill="url(#ed-grid)"
           />
           <g opacity={graph ? 0.55 : 1}>
@@ -383,12 +401,12 @@ export default function Canvas({
                 d={wallPath(
                   overlay.objects
                     .filter((o) => o.level === level && o.kind === 'wall')
-                    .filter(inView(camera, (w + 40) / z, (h + 40) / z))
+                    .filter(inView(camera, (Math.hypot(w, h) + 60) / z, (Math.hypot(w, h) + 60) / z))
                 )}
               />
               {overlay.objects
                 .filter((o) => o.level === level && o.kind !== 'wall')
-                .filter(inView(camera, (w + 40) / z, (h + 40) / z))
+                .filter(inView(camera, (Math.hypot(w, h) + 60) / z, (Math.hypot(w, h) + 60) / z))
                 .map((o) => (
                   <polygon
                     key={o.id}

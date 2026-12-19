@@ -1,3 +1,4 @@
+import { orient } from '../frame'
 import { memo, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import {
   Armchair,
@@ -132,7 +133,19 @@ const Glyph = memo(function Glyph({
           )}
         </g>
         {kind === 'room' && font >= 10 && (!focus || scale < 100) && (
-          <g transform={'translate(' + box.x + ' ' + box.y + ') scale(' + 1 / scale + ')'}>
+          <g
+            transform={
+              'translate(' +
+              box.x +
+              ' ' +
+              box.y +
+              ') rotate(' +
+              building.bearing +
+              ') scale(' +
+              1 / scale +
+              ')'
+            }
+          >
             <text y={detail ? -9 : 0} fontSize={font} fontWeight={700} fill="var(--v-ink)">
               {o.name}
             </text>
@@ -222,7 +235,7 @@ const Glyph = memo(function Glyph({
         </g>
         {font >= 9 && (
           <text
-            transform={pos}
+            transform={pos + ' rotate(' + building.bearing + ')'}
             fontWeight={700}
             fontSize={font / scale}
             fill={active ? 'var(--v-paper)' : 'var(--v-ink)'}
@@ -238,7 +251,7 @@ const Glyph = memo(function Glyph({
   const color = building.types?.[kind]?.color
   const tint = color && /^#[0-9a-f]{6}$/i.test(color) ? color : 'var(--v-blue)'
   return (
-    <g transform={pos + ' scale(' + 1 / scale + ')'} {...attrs}>
+    <g transform={pos + ' rotate(' + building.bearing + ') scale(' + 1 / scale + ')'} {...attrs}>
       <circle r={13} fill="var(--v-paper)" stroke={tint} strokeWidth={1.5} />
       <Icon x={-8} y={-8} width={16} height={16} color={tint} />
       <title>{title(building, o)}</title>
@@ -308,7 +321,7 @@ export default function MapView({
         : local
           ? [local]
           : objects.flatMap(corners)
-    const box = bounds(points)
+    const box = bounds(points.map((p) => orient(p, -building.bearing)))
     const scale = Math.max(
       0.02,
       Math.min(
@@ -338,8 +351,8 @@ export default function MapView({
       !before.pathKey &&
       !pathKey &&
       manual &&
-      Math.abs(picked.x - manual.x) * manual.scale < width / 2 - 60 &&
-      Math.abs(picked.y - manual.y) * manual.scale < height / 2 - 48
+      Math.abs(orient(picked, -building.bearing).x - manual.x) * manual.scale < width / 2 - 60 &&
+      Math.abs(orient(picked, -building.bearing).y - manual.y) * manual.scale < height / 2 - 48
     )
       return
     move(undefined)
@@ -438,7 +451,7 @@ export default function MapView({
           tap.current = undefined
           const obj = objects.find((o) => o.id === p.id)
           if (picking || !obj)
-            onPick({ level, x: +(x + p.x / scale).toFixed(2), y: +(y + p.y / scale).toFixed(2) })
+            onPick({ level, ...orient({ x: x + p.x / scale, y: y + p.y / scale }, building.bearing) })
           else if (inspectable(obj)) onPick(obj)
           else if (obj.room) {
             const parent = objects.find((o) => o.id === obj.room)
@@ -470,7 +483,7 @@ export default function MapView({
               move(undefined)
               break
             case 'Enter':
-              onPick({ level, x: +x.toFixed(2), y: +y.toFixed(2) })
+              onPick({ level, ...orient({ x, y }, building.bearing) })
               break
             default:
               return
@@ -490,6 +503,8 @@ export default function MapView({
             -x +
             ' ' +
             -y +
+            ') rotate(' +
+            -building.bearing +
             ')'
           }
         >
@@ -506,7 +521,17 @@ export default function MapView({
           {path && <RouteLine path={path} scale={scale} level={level} />}
           {local && (!picked || (picked.kind !== 'room' && (picked.kind !== 'seat' || scale < 18))) && (
             <g
-              transform={'translate(' + local.x + ' ' + local.y + ') scale(' + 1 / scale + ')'}
+              transform={
+                'translate(' +
+                local.x +
+                ' ' +
+                local.y +
+                ') rotate(' +
+                building.bearing +
+                ') scale(' +
+                1 / scale +
+                ')'
+              }
               pointerEvents="none"
             >
               <MapPin x={-16} y={-38} width={32} height={32} fill="var(--v-blue)" color="white" />

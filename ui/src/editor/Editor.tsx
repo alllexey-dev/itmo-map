@@ -1,3 +1,4 @@
+import { orient } from '../frame'
 import { useEffect, useRef, useState } from 'react'
 import {
   Eye,
@@ -199,10 +200,17 @@ function Studio({ building, initialId, admin, onChange, preview, base, source }:
         const d = e.shiftKey ? 1 : 0.1
         save({
           ...b,
-          objects: transform(b.objects, ids, {
-            x: e.key === 'ArrowRight' ? d : e.key === 'ArrowLeft' ? -d : 0,
-            y: e.key === 'ArrowDown' ? d : e.key === 'ArrowUp' ? -d : 0,
-          }),
+          objects: transform(
+            b.objects,
+            ids,
+            orient(
+              {
+                x: e.key === 'ArrowRight' ? d : e.key === 'ArrowLeft' ? -d : 0,
+                y: e.key === 'ArrowDown' ? d : e.key === 'ArrowUp' ? -d : 0,
+              },
+              b.bearing
+            )
+          ),
         })
       } else return
       e.preventDefault()
