@@ -1,6 +1,6 @@
 # Architecture
 
-One Go program owns the write side. PostgreSQL holds editable documents and revision history. The delivery interface is a directory of immutable building assets and one replaceable manifest. A static host can keep serving a plan during an editing outage. The browser reads the same public contract as a mobile client, not the editor database.
+One Go program owns the write side. PostgreSQL holds editable documents and revision history. The delivery interface is a directory of immutable building assets and one replaceable manifest. A static host can keep serving a plan during an editing outage. The browser reads the same versioned contract intended for mobile clients, not the editor database.
 
 ## Dependency rules
 
@@ -14,3 +14,19 @@ One Go program owns the write side. PostgreSQL holds editable documents and revi
 ## Ownership
 
 The editor maintains placement, template instances, corrections and graph edits. The viewer resolves stable links, renders published shapes and computes routes locally. Native Android and iOS, live bookings and the deployment repository are separate deliverables. Do not mount the editor's working directory as the public root.
+
+## Web access decision
+
+The source repository is public. The hosted web viewer requires a confirmed ITMO.Widgets connection. This supersedes anonymous web viewing in the original spec. It is not proof of current enrollment. No change to existing native clients or their v1 mirror is implied.
+
+1. The browser creates a temporary X25519 public key and 16 random bytes locally, then sends their Widgets pairing commitment. The link fragment stays in the browser and the phone.
+2. Go requests only the required identity grant for the configured app client. The claim secret is held in memory (one server process). A short-lived, opaque, host-only cookie binds polling to the browser. Approve on the phone; the QR is for authentication, never navigation. Restarting during pairing requires a new attempt.
+3. On success the connection token is a Secure, HttpOnly, SameSite=Strict, host-only cookie with a seven-day browser lifetime. Go calls the configured Widgets /api/client/me over HTTPS, never accepts identity from request headers, and checks client ID, identity grant, absence of extra grants and revocation. No identity token is interpreted without verification: the signed token returned on claim is not used; the authoritative response comes directly from Backend. The browser never receives an ITMO token.
+4. Each protected request including static files requires this check. Provider failure denies access; a mirror directory can survive an editor outage but needs a separate authenticated gateway if served independently. Sign-out clears local cookies and requests connection revocation. Expired browser cookies alone do not revoke upstream connections. No user identity is included in map bundles.
+
+## Operational boundaries
+
+- Single campus, low editorial concurrency. Store one JSONB aggregate per building in PostgreSQL. Keep the last 12 published revisions, accepted upstream baseline, current private conflict list, quarantined source fingerprints, private drafts and submitted reviews. Use an expected base and version and serialize mutations with a transaction advisory lock. This trades write amplification for a small consistency surface; not intended for live co-editing.
+- The CLI is the trusted operator interface for imports and withdrawal. Automatic merges retain held values; use the editor to review differences and publish corrections. A subsequent import reconciles accepted values. Building, level and object mode rules are supplied on each run. No remote polling daemon or third-party access is required.
+- The DB commit precedes the mirror refresh. Build files under a dedicated root, switch the manifest last. If a refresh fails, the DB may be ahead: repair the filesystem and run rebuild, do not replay the edit. Stop delivery during failed withdrawal. Ordinary updates leave older blobs for existing readers. Withdrawal removes unreferenced blobs; do not mix independently managed files into this root.
+- A draft autosaves online. Stale writes fail; download local work before discarding a draft. Editors may submit a snapshot for publisher review. A new publication invalidates superseded submissions but not their authors' drafts. An individual reversal conflicts on overlapping objects or changed graph/catalog units. Whole-building rollback quarantines newer source revisions.

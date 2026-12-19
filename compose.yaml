@@ -1,0 +1,18 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: maps
+      POSTGRES_PASSWORD: ${MAP_LOCAL_PASSWORD:?Run make db}
+      POSTGRES_DB: maps
+    ports:
+      - "127.0.0.1:${MAP_LOCAL_PORT:-55842}:5432"
+    volumes:
+      - maps_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U maps -d maps"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+volumes:
+  maps_data:

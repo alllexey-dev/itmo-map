@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+. ./.local/db.env
+export DATABASE_URL="postgres://maps:${MAP_LOCAL_PASSWORD}@127.0.0.1:${MAP_LOCAL_PORT:-55842}/maps?sslmode=disable"
+if [ "$1" = test ]; then
+  export MAP_TEST_DATABASE_URL="$DATABASE_URL"
+  exec go test -count=1 ./...
+fi
+exec ./bin/itmo-map "$@"
