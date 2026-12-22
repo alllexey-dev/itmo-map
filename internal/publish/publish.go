@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/alllexey-dev/itmo-map/internal/plan"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -89,6 +91,59 @@ func properties(o plan.Object, k plan.Kind) map[string]string {
 	return props
 }
 
+// outlines joins the sides of walls that follow each other into one polyline: thousands of
+// segments with random IDs are most of what a visitor would download. The order of the sides
+// stays, coordinates are rounded to a millimetre. Centre lines and named walls are left alone.
+func outlines(objects []plan.Object) []plan.Object {
+	mm := func(p plan.Point) plan.Point {
+		return plan.Point{X: math.Round(p.X*1000) / 1000, Y: math.Round(p.Y*1000) / 1000}
+	}
+	out := make([]plan.Object, 0, len(objects))
+	isOpen := false // whether the last object is an outline the next side may continue
+	for _, o := range objects {
+		if o.Kind != "wall" || o.H > 0 || o.Name != "" || len(o.Props) > 0 || len(o.Polygon) < 2 {
+			out, isOpen = append(out, o), false
+			continue
+		}
+		line := make([]plan.Point, len(o.Polygon))
+		for i, p := range o.Polygon {
+			line[i] = mm(p)
+		}
+		if isOpen {
+			last := &out[len(out)-1]
+			if last.Level == o.Level && last.Polygon[len(last.Polygon)-1] == line[0] {
+				last.Polygon = append(last.Polygon, line[1:]...)
+				continue
+			}
+		}
+		o.Polygon = line
+		out, isOpen = append(out, o), true
+	}
+	return out
+}
+
+// graph numbers the nodes: nothing outside the file refers to them, and every ID is repeated
+// in each edge.
+func graph(b plan.Building) map[string]any {
+	ids := make(map[string]string, len(b.Nodes))
+	nodes := make([]plan.Node, len(b.Nodes))
+	for i, n := range b.Nodes {
+		ids[n.ID] = strconv.Itoa(i)
+		n.ID = ids[n.ID]
+		nodes[i] = n
+	}
+	edges := make([]plan.Edge, 0, len(b.Edges))
+	for _, e := range b.Edges {
+		from, isFrom := ids[e.From]
+		to, isTo := ids[e.To]
+		if isFrom && isTo {
+			e.From, e.To = from, to
+			edges = append(edges, e)
+		}
+	}
+	return map[string]any{"nodes": nodes, "edges": edges}
+}
+
 func materialize(dir string, s Snapshot) (Entry, error) {
 	b := s.Plan
 	entry := Entry{b.ID, b.Name, s.Revision, b.Lat, b.Lon, b.Bearing, map[string]File{}}
@@ -107,7 +162,7 @@ func materialize(dir string, s Snapshot) (Entry, error) {
 			search[o.ID] = append([]string{o.Name, o.Props["title"], o.Props["aliases"]}, b.Types[o.Kind].Aliases...)
 		}
 	}
-	parts := map[string]any{"plan": base, "objects": objects, "types": b.Types, "graph": map[string]any{"nodes": b.Nodes, "edges": b.Edges}, "search": search}
+	parts := map[string]any{"plan": outlines(base), "objects": objects, "types": b.Types, "graph": graph(b), "search": search}
 	for key, v := range parts {
 		f, e := asset(dir, v)
 		if e != nil {

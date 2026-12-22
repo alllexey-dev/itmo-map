@@ -76,8 +76,12 @@ function App() {
       try {
         // A plan opens even while the site cannot tell who came: then nobody edits.
         const me = api<Actor>('api/me')
+        const list = () => api<Catalog>('app/v2/manifest.json')
+        // On the site the plan is open to everyone, so it does not wait for the answer about the visitor.
+        const early = ON_SITE ? list() : undefined
+        early?.catch(() => {})
         setActor(await (ON_SITE ? me.catch(() => guest) : me))
-        const next = await api<Catalog>('app/v2/manifest.json')
+        const next = await (early ?? list())
         if (next.schema !== 2) throw new Error('Формат плана изменился. Обновите страницу.')
         setCatalog(next)
       } catch (e) {

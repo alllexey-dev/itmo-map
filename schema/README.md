@@ -19,12 +19,12 @@ All JSON is UTF-8. [Go model](../internal/plan/model.go) and [TypeScript model](
 | plan | Array of room, corridor, wall and door objects |
 | objects | Array of furniture, workspaces, utilities and other objects |
 | types | Dictionary of object kind to display name, color, icon, aliases and optional field definitions |
-| graph | Directed nodes and edges. Node object IDs join the combined object arrays |
+| graph | Directed nodes and edges. Node IDs are numbers local to the file and change between revisions; node object IDs join the combined object arrays |
 | search | Optional object ID to search terms index. The web viewer can derive search from the arrays |
 
-Geometry is already resolved for display. Each x,y is in metres east and south of the catalog origin. For a small campus use longitude = lon + x / (R * cos(lat)) and latitude = lat - y / R with angles in radians and R = 6378137 m. Convert degrees on input and output. A polygon uses absolute positions, a wall uses a segment, other objects use a center and dimensions. Angles are clockwise degrees. Levels retain source IDs (0 denotes the first floor); do not infer identity from numbering.
+Geometry is already resolved for display. Each x,y is in metres east and south of the catalog origin. For a small campus use longitude = lon + x / (R * cos(lat)) and latitude = lat - y / R with angles in radians and R = 6378137 m. Convert degrees on input and output. A polygon uses absolute positions, a wall uses a line of two or more points, other objects use a center and dimensions. Angles are clockwise degrees. Levels retain source IDs (0 denotes the first floor); do not infer identity from numbering.
 
-A wall with a thickness h is a centre line. A wall without h is one side of a wall: sides that follow each other, the end of one being the start of the next, are its closed outline. The importer writes them this way. The web viewer joins them and fills the wall; a client that draws each segment as a line stays correct, and so does a plan whose sides do not close.
+A wall with a thickness h is a centre line. A wall without h is one side of a wall: sides that follow each other, the end of one being the start of the next, are its closed outline. The importer writes them this way, one segment each; the publisher joins the segments of an outline into one wall with many points, rounded to a millimetre, so a published wall ID is not the ID of every editor segment. The web viewer joins them and fills the wall; a client that draws each wall as a polyline stays correct, and so does a plan whose sides do not close.
 
 Booking references contain numeric category and target and a confirmation flag. They are editorial links, not a promise of availability or authorization to book. Demo targets are fictional. No live occupancy, names of bookers, accounts, drafts, anchor metadata or template definitions belong in these files. Only publish approved, non-sensitive descriptions. Visibility windows affect presentation, not confidentiality.
 
