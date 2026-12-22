@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,7 +42,11 @@ type pending struct {
 	Deadline                       time.Time
 }
 type Gate struct {
-	Demo     bool
+	Demo bool
+	// Site: the map is a public service of the ITMO.Widgets site. Its proxy names the visitor in X-IW-*
+	// headers and proves itself with Secret; everybody else reads as an anonymous viewer.
+	Site     bool
+	Secret   string
 	Origin   string
 	ClientID string
 	Roles    map[string]string
@@ -50,7 +55,10 @@ type Gate struct {
 }
 
 func (g *Gate) Validate() error {
-	if g.Demo {
+	if g.Demo && g.Site {
+		return errors.New("demo cannot be a service of the site")
+	}
+	if g.Demo || g.Site {
 		return nil
 	}
 	u, e := url.Parse(g.Origin)
@@ -116,7 +124,7 @@ func put(w http.ResponseWriter, name, value string, seconds int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: seconds})
 }
 func (g *Gate) Start(ctx context.Context, w http.ResponseWriter, key string) (map[string]string, error) {
-	if g.Demo || !commitment.MatchString(key) {
+	if g.Demo || g.Site || !commitment.MatchString(key) {
 		return nil, ErrLogin
 	}
 	g.mu.Lock()
@@ -212,9 +220,26 @@ func (g *Gate) identify(ctx context.Context, t string) (Actor, error) {
 	}
 	return Actor{ID: id, Role: role}, nil
 }
+
+// visitor reads the proxy's answer. Without the right secret, a user or a known role it is a viewer.
+func (g *Gate) visitor(r *http.Request) Actor {
+	viewer := Actor{Role: "viewer"}
+	if g.Secret == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-IW-Secret")), []byte(g.Secret)) != 1 {
+		return viewer
+	}
+	n, e := strconv.Atoi(r.Header.Get("X-IW-User"))
+	named := Actor{ID: strconv.Itoa(n), Role: r.Header.Get("X-IW-Role")}
+	if e != nil || n <= 0 || !named.CanEdit() {
+		return viewer
+	}
+	return named
+}
 func (g *Gate) Current(r *http.Request) (Actor, error) {
 	if g.Demo {
 		return Actor{ID: "local", Role: "admin", Demo: true}, nil
+	}
+	if g.Site {
+		return g.visitor(r), nil
 	}
 	return g.identify(r.Context(), get(r, cookieName))
 }
@@ -222,7 +247,7 @@ func (g *Gate) Logout(w http.ResponseWriter, r *http.Request) error {
 	t := get(r, cookieName)
 	put(w, cookieName, "", -1)
 	put(w, pendingName, "", -1)
-	if !g.Demo && strings.HasPrefix(t, "iwc_") {
+	if !g.Demo && !g.Site && strings.HasPrefix(t, "iwc_") {
 		if _, e := g.identify(r.Context(), t); e != nil {
 			return e
 		}

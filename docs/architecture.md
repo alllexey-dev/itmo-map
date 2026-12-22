@@ -18,7 +18,9 @@ The editor maintains placement, template instances, corrections and graph edits.
 
 ## Web access decision
 
-The source repository is public. The hosted web viewer requires a confirmed ITMO.Widgets connection. This supersedes anonymous web viewing in the original spec. It is not proof of current enrollment. No change to existing native clients or their v1 mirror is implied.
+The source repository is public. The hosted map is a public service of the ITMO.Widgets site (`MAP_ACCESS=site`): viewing needs no account and does not depend on the Widgets backend, editing needs a role that the site's proxy confirms on every request with a shared secret. The service keeps no session and no list of roles there. No change to existing native clients or their v1 mirror is implied.
+
+A map on a domain of its own signs people in itself, which is not proof of current enrollment:
 
 1. The browser creates a temporary X25519 public key and 16 random bytes locally, then sends their Widgets pairing commitment. The link fragment stays in the browser and the phone.
 2. Go requests only the required identity grant for the configured app client. The claim secret is held in memory (one server process). A short-lived, opaque, host-only cookie binds polling to the browser. Approve on the phone; the QR is for authentication, never navigation. Restarting during pairing requires a new attempt.

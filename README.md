@@ -1,6 +1,6 @@
 # itmo-map
 
-A desktop editor, static publisher and signed-in web viewer for ITMO.Widgets campus maps. Independent student project, not an official ITMO service. The source is public; no university plans, credentials or student records are distributed here.
+A desktop editor, static publisher and web viewer for ITMO.Widgets campus maps. Independent student project, not an official ITMO service. The source is public; no university plans, credentials or student records are distributed here.
 
 [Product spec](https://github.com/alllexey-dev/ITMO.Widgets/issues/814) | [Architecture](docs/architecture.md) | [Import](internal/importer/README.md) | [v2 format](schema/README.md) | [Viewer and routing](ui/src/viewer/README.md)
 
@@ -45,9 +45,13 @@ make test
 
 The last command runs integration tests against an isolated schema in local PostgreSQL. CI uses MAP_TEST_DATABASE_URL for the same flow. No live sign-in or booking is needed.
 
-## Signed-in web viewer
+## As a service of the site
 
-Run the binary without --demo behind an HTTPS endpoint. Register a dedicated public app client (kind app, not web) in ITMO.Widgets with required identity only, no service scopes and no ITMO grants. The backend must support identity. Confirm on a phone through ITMO.Widgets. This authenticates the account, not current student status. Test with an isolated provider before enabling real users. The map does not register clients or modify the Widgets backend.
+With `MAP_ACCESS=site` the map is a public service of ITMO.Widgets under a path of its site: the viewer opens without a sign-in, also while the Widgets backend is down, and the editor needs the role `editor`, `moderator` or `admin`. The proxy in front names the visitor in `X-IW-User` and `X-IW-Role` and proves itself with `X-IW-Secret`, which must equal `MAP_SITE_SECRET`. It must remove these headers from the visitor's own request. Without a secret everybody is a viewer. Build the UI for the path: `docker build --build-arg MAP_BASE=/map/ .`.
+
+## On its own, with a sign-in
+
+Without `MAP_ACCESS` the viewer itself asks for a sign-in. Run the binary without --demo behind an HTTPS endpoint. Register a dedicated public app client (kind app, not web) in ITMO.Widgets with required identity only, no service scopes and no ITMO grants. The backend must support identity. Confirm on a phone through ITMO.Widgets. This authenticates the account, not current student status. Test with an isolated provider before enabling real users. The map does not register clients or modify the Widgets backend.
 
 | Setting | Meaning |
 | --- | --- |
@@ -56,6 +60,8 @@ Run the binary without --demo behind an HTTPS endpoint. Register a dedicated pub
 | MAP_UI | Built frontend, default ui/dist; its base comes from MAP_BASE at build time |
 | WIDGETS_ORIGIN | HTTPS Widgets origin without trailing slash, default https://widgets.alllexey.dev |
 | WIDGETS_CLIENT_ID | Registered identity-only app, default itmo-map |
+| MAP_ACCESS | `site`: a service of the site, see above; WIDGETS_* and MAP_ROLES are not used |
+| MAP_SITE_SECRET | The secret of the service, the same as the proxy sends |
 | MAP_ROLES | Server-side JSON dictionary of ISU strings to editor, moderator or admin; absent entries are viewers |
 
 ```sh

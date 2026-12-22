@@ -93,7 +93,7 @@ func run() error {
 	default:
 		return errors.New("unknown command")
 	}
-	g := &access.Gate{Origin: value("WIDGETS_ORIGIN", "https://widgets.alllexey.dev"), ClientID: value("WIDGETS_CLIENT_ID", "itmo-map"), Demo: *demoMode}
+	g := &access.Gate{Origin: value("WIDGETS_ORIGIN", "https://widgets.alllexey.dev"), ClientID: value("WIDGETS_CLIENT_ID", "itmo-map"), Demo: *demoMode, Site: os.Getenv("MAP_ACCESS") == "site", Secret: os.Getenv("MAP_SITE_SECRET")}
 	if err = json.Unmarshal([]byte(value("MAP_ROLES", "{}")), &g.Roles); err != nil {
 		return errors.New("MAP_ROLES must be a JSON object")
 	}

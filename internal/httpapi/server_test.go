@@ -60,6 +60,51 @@ func TestRequiresSessionOnEveryPlanRead(t *testing.T) {
 		t.Fatalf("missing mutation header: %d", w.Code)
 	}
 }
+func TestServiceOfTheSite(t *testing.T) {
+	root := t.TempDir()
+	if e := os.WriteFile(filepath.Join(root, "manifest.json"), []byte("{}"), 0o600); e != nil {
+		t.Fatal(e)
+	}
+	ask := func(secret, path string, headers map[string]string, want int) string {
+		t.Helper()
+		h := httpapi.Server{Gate: &access.Gate{Site: true, Secret: secret}, Root: root}.Handler()
+		r := httptest.NewRequest("GET", "http://map.test"+path, nil)
+		for name, v := range headers {
+			r.Header.Set(name, v)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %v: got %d expected %d", path, headers, w.Code, want)
+		}
+		return w.Body.String()
+	}
+	editor := map[string]string{"X-IW-Secret": "s", "X-IW-User": "123", "X-IW-Role": "editor"}
+	if got := ask("s", "/api/me", editor, 200); !strings.Contains(got, `"role":"editor"`) {
+		t.Fatal(got)
+	}
+	for name, c := range map[string]struct {
+		secret  string
+		headers map[string]string
+	}{
+		"nobody":       {"s", nil},
+		"no secret":    {"s", map[string]string{"X-IW-User": "123", "X-IW-Role": "admin"}},
+		"wrong secret": {"s", map[string]string{"X-IW-Secret": "x", "X-IW-User": "123", "X-IW-Role": "admin"}},
+		"unset secret": {"", map[string]string{"X-IW-Secret": "", "X-IW-User": "123", "X-IW-Role": "admin"}},
+		"no role":      {"s", map[string]string{"X-IW-Secret": "s", "X-IW-User": "123"}},
+		"unknown role": {"s", map[string]string{"X-IW-Secret": "s", "X-IW-User": "123", "X-IW-Role": "owner"}},
+		"no user":      {"s", map[string]string{"X-IW-Secret": "s", "X-IW-Role": "admin"}},
+	} {
+		if got := ask(c.secret, "/api/me", c.headers, 200); !strings.Contains(got, `"role":"viewer"`) {
+			t.Fatalf("%s: %s", name, got)
+		}
+		ask(c.secret, "/api/work/demo", c.headers, 403)
+		ask(c.secret, "/app/v2/manifest.json", c.headers, 200)
+	}
+	h := httpapi.Server{Gate: &access.Gate{Site: true, Secret: "s"}, Root: root}.Handler()
+	req(t, h, "/api/work/demo", map[string]string{"action": "publish"}, nil, 403)
+	req(t, h, "/api/login", map[string]string{"commitment": strings.Repeat("a", 43)}, nil, 401)
+}
 func TestServesTheShellWithoutSession(t *testing.T) {
 	dist := t.TempDir()
 	for name, text := range map[string]string{"index.html": "<!doctype html>", "assets/app.js": "app", "img/icon.webp": "icon", "secret.txt": "no"} {

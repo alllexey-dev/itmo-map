@@ -18,7 +18,7 @@ import {
 } from '@itmo-widgets/frame'
 import { PenLine } from 'lucide-react'
 import { api, load, LoginNeeded, type Actor, type Catalog, type Entry } from './api'
-import { at, MAP, route } from './base'
+import { at, MAP, ON_SITE, route } from './base'
 import Login from './Login'
 import type { Building } from './model'
 import { Failed, Forbidden, Loading, NoPlan } from './States'
@@ -41,11 +41,11 @@ const initialId = readLocation()
 const editing = route() === '/editor'
 
 const roles = { viewer: '', editor: 'Редактор', moderator: 'Модератор', admin: 'Администратор' }
-/** The service has a session of its own; behind the site's proxy the visitor has the site's one too. */
+/** On a domain of its own the service has its own session; on the site the header knows the visitor. */
 function useAccount(actor?: Actor | null): Account | undefined {
   const user = useNav()?.user
   return useMemo(() => {
-    if (!actor || actor.demo) return undefined
+    if (!actor || actor.demo || ON_SITE) return undefined
     const role = roles[actor.role]
     return {
       name: user?.name ?? (role || 'Вход выполнен'),
@@ -64,6 +64,8 @@ function useAccount(actor?: Actor | null): Account | undefined {
   }, [actor, user])
 }
 
+const guest: Actor = { role: 'viewer', demo: false }
+
 function App() {
   const [actor, setActor] = useState<Actor | null>()
   const [catalog, setCatalog] = useState<Catalog>()
@@ -72,7 +74,9 @@ function App() {
   useEffect(() => {
     void (async () => {
       try {
-        setActor(await api<Actor>('api/me'))
+        // A plan opens even while the site cannot tell who came: then nobody edits.
+        const me = api<Actor>('api/me')
+        setActor(await (ON_SITE ? me.catch(() => guest) : me))
         const next = await api<Catalog>('app/v2/manifest.json')
         if (next.schema !== 2) throw new Error('Формат плана изменился. Обновите страницу.')
         setCatalog(next)

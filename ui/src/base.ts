@@ -10,6 +10,9 @@ export const at = (path = '') => BASE + path
 export const route = () =>
   '/' + (location.pathname.startsWith(BASE) ? location.pathname.slice(BASE.length) : '')
 
+/** Under a prefix the map is a service of the site: anyone may look, the site knows who came. */
+export const ON_SITE = BASE !== '/'
+
 export const MAP: NavService = { id: 'map', name: 'Карта', path: BASE }
 
 // On a domain of its own the service has no `/app/` and no `/api/nav`: the header leads to the site.
