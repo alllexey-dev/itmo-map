@@ -58,10 +58,13 @@
   box-sizing: border-box;
   pointer-events: none;
 }
+/* The menus of the chips are children of the scroller too, not of a chip. */
+.map-chips > * {
+  pointer-events: auto;
+}
 .map-chip {
   flex: none;
   display: flex;
-  pointer-events: auto;
   border-radius: var(--radius-element);
   background: var(--color-background-card);
   box-shadow: var(--shadow-low);

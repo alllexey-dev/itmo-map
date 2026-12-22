@@ -11,6 +11,14 @@ export const projects = (c: Camera, p: Point, center: Point) => ({
   x: center.x + (p.x - c.x) * c.scale,
   y: center.y + (p.y - c.y) * c.scale,
 })
+/** A camera and the middle of the window it was set for. */
+export type Held = { value: Camera; at: Point }
+/** The same picture on the screen when a panel has moved the middle of the window. */
+export const hold = ({ value: c, at }: Held, center: Point): Camera => ({
+  x: c.x + (center.x - at.x) / c.scale,
+  y: c.y + (center.y - at.y) / c.scale,
+  scale: c.scale,
+})
 export function bounds(points: Point[]) {
   let left = Infinity,
     top = Infinity,

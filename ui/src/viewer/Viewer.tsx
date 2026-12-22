@@ -261,7 +261,8 @@ function Plan({
     flushSync(() => search(true))
     input.current?.focus()
   }
-  function open(o?: Place) {
+  /** Opens a place and goes to it; `isStill` leaves the plan where it is. */
+  function open(o?: Place, isStill = false) {
     endSearch()
     setPicking(false)
     setRanking(false)
@@ -269,7 +270,7 @@ function Plan({
     setTrip(undefined)
     select(o)
     if (o) setLevel(o.level)
-    refit()
+    if (!isStill) refit()
   }
   function showCategory(k: string) {
     open()
@@ -292,11 +293,11 @@ function Plan({
     setLevel(next.start.level)
     refit()
   }
-  function choose(o: Place) {
+  function choose(o: Place, isStill = false) {
     if (trip?.pick) go({ ...trip, [trip.pick]: o })
     else {
       if (searching) setCategory('')
-      open(o)
+      open(o, isStill)
     }
   }
   function pick(side: Side) {
@@ -313,12 +314,12 @@ function Plan({
     if (trip) {
       setTrip(undefined)
       if (place) setLevel(place.level)
+      refit()
     } else if (place && ranking) return setRanking(false)
     else if (isObject(place) && place.kind === 'seat' && place.room && index.objects.has(place.room))
-      return open(index.objects.get(place.room)!)
+      return open(index.objects.get(place.room)!, true)
     else if (place) select(undefined)
     else setCategory('')
-    refit()
   }
   function show(step: number) {
     setLevel(way[step].level)
@@ -822,7 +823,7 @@ function Plan({
       levels={levels}
       selected={view === 'route' ? trip?.end : view === 'search' || view === 'point' ? undefined : place}
       changeLevel={setLevel}
-      onPick={choose}
+      onPick={(o) => choose(o, true)}
       picking={picking}
       onDismiss={() => {
         if (searching && !trip) endSearch()

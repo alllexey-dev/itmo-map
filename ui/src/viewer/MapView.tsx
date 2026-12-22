@@ -24,6 +24,7 @@ import { tint, Landmark } from './symbols'
 import { RouteOverlay } from './RouteOverlay'
 import {
   around,
+  hold,
   bounds,
   cameraFor,
   clamp,
@@ -33,6 +34,7 @@ import {
   legs,
   projects,
   type Camera,
+  type Held,
   type PlanLabel,
   type Size,
   type Rect,
@@ -468,17 +470,25 @@ export default function MapView({
     overview,
     leg ? leg.nodes[0].id : '',
     leg?.nodes.at(-1)?.id,
-    context?.id,
-    spot && spot.x + ',' + spot.y,
   ].join(':')
-  const [manual, setCamera] = useState<{ key: string; value: Camera }>()
-  const camera = manual?.key === focusKey ? manual.value : focusBox
+  const [manual, setCamera] = useState<Held & { key: string }>()
+  const camera = manual?.key === focusKey ? hold(manual, view) : focusBox
   const { x, y, scale } = camera
   const cameraRef = useRef(camera)
   const touch = useRef(new Map<number, Point>())
   const start = useRef<(Point & { id?: string }) | null>(null)
   const currentNav = useRef({ view, geo, focusKey })
+  // Selecting a place or closing it leaves the plan where it is; the viewer asks to go there by `overview`.
+  const about = context?.id ?? (spot && spot.x + ',' + spot.y)
+  const last = useRef({ focusKey, about, value: camera, at: view })
   useLayoutEffect(() => {
+    const was = last.current
+    if (was.focusKey === focusKey && was.about !== about && manual?.key !== focusKey) {
+      last.current = { ...was, about }
+      setCamera({ key: focusKey, value: was.value, at: was.at })
+      return
+    }
+    last.current = { focusKey, about, value: camera, at: view }
     cameraRef.current = camera
     currentNav.current = { view, geo, focusKey }
   })
@@ -496,7 +506,7 @@ export default function MapView({
       scale: s,
     }
     cameraRef.current = next
-    setCamera({ key: focusKey, value: next })
+    setCamera({ key: focusKey, value: next, at: view })
   }
   const point = (clientX: number, clientY: number) => {
     const rect = svg.current!.getBoundingClientRect(),

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { MapObject, Point } from '../model'
-import { around } from './layout.ts'
+import { around, hold, projects } from './layout.ts'
 import { isOtherSide, removeWall, wallOutlines, wallSides } from './walls.ts'
 
 /** `at` is written as in SVG: '0,0 4,0'. */
@@ -123,4 +123,14 @@ test('a room is shown with its neighbours, a small floor whole', () => {
     w: 60,
     h: 12,
   })
+})
+
+test('a panel that moves the middle of the window does not move the plan', () => {
+  const at = { x: 600, y: 400 },
+    center = { x: 790, y: 380 },
+    value = { x: 12, y: -7, scale: 3.5 },
+    room = { x: 31, y: 4 }
+  const before = projects(value, room, at),
+    after = projects(hold({ value, at }, center), room, center)
+  assert.ok(Math.abs(before.x - after.x) < 1e-9 && Math.abs(before.y - after.y) < 1e-9)
 })

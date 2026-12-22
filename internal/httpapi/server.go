@@ -135,7 +135,7 @@ func (s Server) Handler() http.Handler {
 	policy := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
-		if strings.HasPrefix(r.URL.Path, "/assets/") {
+		if strings.HasPrefix(r.URL.Path, "/assets/") || s.Gate.Site && strings.HasPrefix(r.URL.Path, "/app/v2/files/") {
 			// The names carry a hash of the content.
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}

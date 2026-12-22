@@ -102,6 +102,22 @@ func TestServiceOfTheSite(t *testing.T) {
 		ask(c.secret, "/app/v2/manifest.json", c.headers, 200)
 	}
 	h := httpapi.Server{Gate: &access.Gate{Site: true, Secret: "s"}, Root: root}.Handler()
+	name := strings.Repeat("a", 64) + ".json"
+	if e := os.MkdirAll(filepath.Join(root, "files"), 0o755); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(root, "files", name), []byte("{}"), 0o600); e != nil {
+		t.Fatal(e)
+	}
+	for path, want := range map[string]bool{"/app/v2/files/" + name: true, "/app/v2/manifest.json": false, "/api/me": false} {
+		if got := req(t, h, path, nil, nil, 200).Header().Get("Cache-Control"); strings.Contains(got, "immutable") != want {
+			t.Fatalf("%s: %q", path, got)
+		}
+	}
+	missing := req(t, h, "/app/v2/files/"+strings.Repeat("b", 64)+".json", nil, nil, 404)
+	if got := missing.Header().Get("Cache-Control"); strings.Contains(got, "immutable") {
+		t.Fatalf("a missing file is cached: %q", got)
+	}
 	req(t, h, "/api/work/demo", map[string]string{"action": "publish"}, nil, 403)
 	req(t, h, "/api/login", map[string]string{"commitment": strings.Repeat("a", 43)}, nil, 401)
 }
