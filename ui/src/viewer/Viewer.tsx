@@ -155,6 +155,7 @@ function Plan({
   const narrow = useMediaQuery('(max-width: 760px)')
   const wide = useMediaQuery('(min-width: 1600px)')
   const medium = useMediaQuery('(min-width: 1200px)')
+  const roomy = useMediaQuery('(min-width: 1000px)')
   const toast = useToast()
   const refit = () => center((n) => n + 1)
 
@@ -463,7 +464,10 @@ function Plan({
     ...first.filter((k) => index.count.has(k)),
     ...index.categories.filter((k) => !first.includes(k)),
   ]
-  const shown = narrow || wide ? categories : categories.slice(0, medium ? 5 : 3)
+  // The choice of a building takes the room of a category or two.
+  const step = wide ? 0 : medium ? 1 : roomy ? 2 : 3
+  const fits = (buildings.length > 1 ? [6, 3, 2, 0] : [Infinity, 5, 3, 1])[step]
+  const shown = narrow ? categories : categories.slice(0, fits)
   const rest = categories.slice(shown.length)
   const listing = category && (
     <VStack padding={4} gap={3}>

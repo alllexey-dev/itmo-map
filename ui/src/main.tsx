@@ -19,6 +19,7 @@ import {
 import { PenLine } from 'lucide-react'
 import { api, load, LoginNeeded, type Actor, type Catalog, type Entry } from './api'
 import { at, MAP, ON_SITE, route } from './base'
+import { lastBuilding, pickEntry, rememberBuilding } from './entry'
 import Login from './Login'
 import type { Building } from './model'
 import { Failed, Forbidden, Loading, NoPlan } from './States'
@@ -29,6 +30,7 @@ import Viewer from './viewer/Viewer'
 const EditorPage = lazy(() => import('./editor/EditorPage'))
 const query = new URLSearchParams(location.search)
 const requested = query.get('building')
+const last = lastBuilding()
 function readLocation() {
   if (!route().startsWith('/p/')) return query.get('focus') || undefined
   try {
@@ -94,7 +96,7 @@ function App() {
   if (actor === null) return <Login />
   if (!catalog || !actor) return <Loading label="Загружаем карту" account={account} />
   if (editing && actor.role === 'viewer') return <Forbidden account={account} />
-  const entry = requested ? catalog.buildings.find((b) => b.id === requested) : catalog.buildings[0]
+  const entry = pickEntry(catalog.buildings, requested, last)
   if (!entry) return <NoPlan account={account} isKnown={!!requested} />
   const page = { actor, entry, catalog, account }
   return editing ? (
@@ -115,6 +117,7 @@ function MapPage({ actor, entry, catalog, account }: PageProps) {
   const isPhone = useMediaQuery('(max-width: 760px)')
   useEffect(() => {
     document.title = entry.name + ' · Карта кампуса'
+    rememberBuilding(entry.id)
     load(entry)
       .then(set)
       .catch((e: Error) => setError(e.message))
