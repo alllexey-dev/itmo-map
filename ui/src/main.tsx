@@ -19,7 +19,7 @@ import {
 import { PenLine } from 'lucide-react'
 import { api, load, LoginNeeded, type Actor, type Catalog, type Entry } from './api'
 import { at, MAP, ON_SITE, route } from './base'
-import { lastBuilding, pickEntry, rememberBuilding } from './entry'
+import { lastBuilding, ordered, pickEntry, rememberBuilding } from './entry'
 import Login from './Login'
 import type { Building } from './model'
 import { Failed, Forbidden, Loading, NoPlan } from './States'
@@ -85,7 +85,7 @@ function App() {
         setActor(await (ON_SITE ? me.catch(() => guest) : me))
         const next = await (early ?? list())
         if (next.schema !== 2) throw new Error('Формат плана изменился. Обновите страницу.')
-        setCatalog(next)
+        setCatalog({ ...next, buildings: ordered(next.buildings) })
       } catch (e) {
         if (e instanceof LoginNeeded) setActor(null)
         else setError((e as Error).message)
