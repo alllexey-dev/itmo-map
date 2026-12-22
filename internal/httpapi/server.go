@@ -121,7 +121,10 @@ func (s Server) Handler() http.Handler {
 	})
 	secure("GET /api/work/{id}", true, s.work)
 	secure("POST /api/work/{id}", true, s.update)
-	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(s.Dist, "assets")))))
+	// The shell of the page and its icon show nothing of the plans.
+	for _, dir := range []string{"assets", "img"} {
+		mux.Handle("GET /"+dir+"/", http.StripPrefix("/"+dir+"/", http.FileServer(http.Dir(filepath.Join(s.Dist, dir)))))
+	}
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/editor" && !strings.HasPrefix(r.URL.Path, "/p/") {
 			http.NotFound(w, r)

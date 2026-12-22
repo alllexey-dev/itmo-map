@@ -1,0 +1,291 @@
+/* Only the plan drawing has its own palette: neutral rooms, colour is left to
+   landmarks, the selected place and the route. The rest comes from Astryx. */
+.plan-surface,
+.plan-tokens {
+  --map-base: light-dark(#eceef0, #121315);
+  --map-room: light-dark(#f7f8f9, #23262b);
+  --map-study: light-dark(#ffffff, #31353d);
+  --map-hall: light-dark(#dfe3e8, #3d424b);
+  --map-edge: light-dark(#b4bbc4, #626974);
+  --wall-top: light-dark(#9ea8b4, #8b94a1);
+  --wall-lit: light-dark(#dde2e8, #646c78);
+  --wall-dark: light-dark(#b9c1cb, #4a505a);
+  --map-label: light-dark(#2b2f35, #e4e6ea);
+  --map-muted: light-dark(#6a717b, #a0a6b0);
+  --map-keyline: light-dark(#ffffff, #121315);
+  --map-marker: #fff;
+  --map-desk: light-dark(#e6e9ed, #3d4149);
+  --map-seat: light-dark(#ffffff, #1e2024);
+  --chair: light-dark(#cfd5dc, #5a606b);
+  --chair-line: light-dark(#a9b1bb, #787f8b);
+  --route: light-dark(#1a6ff0, #5b9dff);
+  --map-work: light-dark(#eef7f5, #25302f);
+  --map-food: light-dark(#fcf4ec, #322c26);
+  --map-wc: light-dark(#f4f2fb, #2a2934);
+  --map-halls: light-dark(#f9f6ee, #2f2d27);
+  --map-service: light-dark(#eff5fc, #262c34);
+  --map-aid: light-dark(#fbf0f0, #32282a);
+  --cat-work: #12907f;
+  --cat-water: #2b82dd;
+  --cat-entry: #5f7a9e;
+  --cat-service: #4a77b5;
+  --cat-food: #d9731a;
+  --cat-wc: #7762cf;
+  --cat-culture: #a97a1f;
+  --cat-transit: #737a86;
+  --cat-room: #737a86;
+  --cat-aid: #d2434f;
+  --seat-selected: var(--color-accent);
+  --seat-on-selected: var(--color-on-accent);
+}
+.plan-surface {
+  --tile-gap: var(--spacing-4);
+  --rail: 22rem;
+  display: grid;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--map-base);
+  grid-template-columns: var(--rail) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  container: plan / size;
+}
+.v-map {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  outline: none;
+}
+.v-map:focus-visible {
+  outline: 2px solid var(--color-border-emphasized);
+  outline-offset: -2px;
+}
+.v-map:active {
+  cursor: grabbing;
+}
+.v-map text {
+  text-anchor: middle;
+  dominant-baseline: central;
+  font-weight: 600;
+  user-select: none;
+}
+.v-rooms {
+  --floor: var(--map-room);
+}
+/* The floor goes on under the walls and through the doorways. */
+.v-rooms > g {
+  fill: var(--floor);
+  stroke: var(--floor);
+  stroke-width: 0.1;
+  stroke-linejoin: round;
+}
+.v-rooms [data-study] {
+  --floor: var(--map-study);
+}
+.v-rooms [data-use='passage'] {
+  --floor: var(--map-hall);
+}
+.v-rooms [data-use='work'] {
+  --floor: var(--map-work);
+}
+.v-rooms [data-use='wc'] {
+  --floor: var(--map-wc);
+}
+.v-rooms [data-use='service'],
+.v-rooms [data-use='entry'] {
+  --floor: var(--map-service);
+}
+.v-rooms [data-use='food'] {
+  --floor: var(--map-food);
+}
+.v-rooms [data-use='culture'] {
+  --floor: var(--map-halls);
+}
+.v-rooms [data-use='aid'] {
+  --floor: var(--map-aid);
+}
+.v-walls,
+.v-wall {
+  pointer-events: none;
+}
+.v-wall {
+  fill: var(--map-edge);
+  stroke: var(--map-edge);
+  stroke-linejoin: round;
+}
+.v-wall[data-raised] {
+  fill: var(--wall-top);
+  stroke: var(--wall-top);
+}
+.v-wall-side {
+  fill: color-mix(in srgb, var(--wall-lit) var(--lit), var(--wall-dark));
+}
+.v-wall-side[data-shade='0'] {
+  --lit: 0%;
+}
+.v-wall-side[data-shade='1'] {
+  --lit: 25%;
+}
+.v-wall-side[data-shade='2'] {
+  --lit: 50%;
+}
+.v-wall-side[data-shade='3'] {
+  --lit: 75%;
+}
+.v-wall-side[data-shade='4'] {
+  --lit: 100%;
+}
+.v-label,
+.v-item,
+.v-furniture,
+.v-dot {
+  cursor: pointer;
+}
+.with-path .v-map * {
+  cursor: inherit;
+}
+.is-picking .v-map,
+.is-picking .v-map * {
+  cursor: crosshair;
+}
+.v-pin {
+  fill: var(--route);
+  fill-rule: evenodd;
+  stroke: var(--map-keyline);
+  stroke-width: 2;
+  pointer-events: none;
+}
+.v-match {
+  pointer-events: none;
+  fill: color-mix(in srgb, var(--route) 14%, transparent);
+}
+.v-rim {
+  fill: none;
+  stroke: var(--route);
+  stroke-linejoin: round;
+}
+.v-match.is-highlight {
+  fill: color-mix(in srgb, var(--route) 4%, transparent);
+}
+.v-match:not(.is-highlight),
+.v-rim:not(.is-highlight) {
+  opacity: 0.7;
+}
+.v-item.v-label {
+  color: var(--map-label);
+}
+.v-place-text,
+.v-place-sub {
+  fill: currentColor;
+  paint-order: stroke;
+  stroke: color-mix(in srgb, var(--map-room) 82%, transparent);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.v-map text.v-place-sub {
+  fill: var(--map-muted);
+  font-weight: 500;
+}
+.v-label.is-emphasis,
+.v-label:hover text {
+  color: var(--route);
+}
+.v-label.is-emphasis .v-place-text {
+  stroke-width: 4px;
+  font-weight: 700;
+}
+.v-desk {
+  fill: var(--map-desk);
+  stroke: color-mix(in srgb, var(--map-desk) 56%, var(--map-label));
+}
+.v-chair {
+  fill: var(--chair);
+  stroke: var(--chair-line);
+}
+.v-dot-bg {
+  fill: var(--map-seat);
+  stroke: var(--chair-line);
+}
+.v-dot text {
+  fill: var(--map-label);
+  letter-spacing: normal;
+}
+.v-dot:is(:hover, .selected) .v-dot-bg {
+  stroke: var(--map-keyline);
+  fill: var(--seat-selected);
+}
+.v-dot:is(:hover, .selected) text {
+  fill: var(--seat-on-selected);
+  stroke: none;
+}
+.map-frame {
+  grid-column: 2;
+  grid-row: 1;
+  pointer-events: none;
+  margin: var(--spacing-6) calc(2 * var(--spacing-8)) var(--spacing-12) var(--spacing-3);
+  min-height: 0;
+}
+.v-floors,
+.v-zoom,
+.v-scale {
+  position: absolute;
+  z-index: 1;
+  right: var(--tile-gap);
+}
+.v-floors,
+.v-zoom {
+  background: var(--color-background-card);
+  border-radius: var(--radius-element);
+  display: flex;
+}
+.v-floors {
+  top: var(--tile-gap);
+}
+.v-zoom {
+  bottom: var(--tile-gap);
+}
+.v-scale {
+  bottom: var(--tile-gap);
+  right: calc(2 * var(--spacing-10));
+  pointer-events: none;
+  color: var(--map-label);
+  text-shadow: 0 0 3px var(--map-base);
+}
+.map-side {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: start;
+  z-index: 2;
+  max-height: calc(100% - var(--tile-gap) * 2);
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+@container plan (max-height: 360px) {
+  .v-scale {
+    display: none;
+  }
+}
+.v-floor-mark {
+  position: absolute;
+  left: -0.5rem;
+  margin-top: 0.1rem;
+  min-width: 1.1rem;
+  padding-inline: 0.25rem;
+  box-sizing: border-box;
+  border-radius: var(--radius-full);
+  background: var(--route);
+  color: var(--map-keyline);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.1rem;
+  text-align: center;
+  pointer-events: none;
+}

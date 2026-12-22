@@ -31,7 +31,26 @@ func Building() plan.Building {
 			add(plan.Object{ID: v.id + suffix, Kind: v.k, Name: v.name, Point: p(v.x, 8.5), Level: l, W: 1.35, H: 1.35})
 		}
 	}
-	add(plan.Object{ID: "wall", Kind: "wall", Level: 2, Point: p(5.3, 7.25), Polygon: []plan.Point{p(0, 7.25), p(10.6, 7.25)}})
+	wall := func(id string, level int, a, z plan.Point) {
+		add(plan.Object{ID: id, Kind: "wall", Level: level, Point: p((a.X+z.X)/2, (a.Y+z.Y)/2), W: math.Hypot(a.X-z.X, a.Y-z.Y), H: .2, Polygon: []plan.Point{a, z}})
+	}
+	door := func(id, room string, level int, at plan.Point, in string, x float64) {
+		add(plan.Object{ID: id, Kind: "door", Level: level, Point: at, W: 1.2, H: .2, Room: room, Anchor: &plan.Anchor{Kind: "wall", ID: in, X: x}})
+	}
+	wall("wall", 2, p(0, 7.25), p(10.6, 7.25))
+	for _, l := range []int{1, 2} {
+		v := strconv.Itoa(l)
+		wall("top"+v, l, p(-5, 0), p(10.6, 0))
+		wall("east"+v, l, p(10.6, 0), p(10.6, 10))
+		wall("bottom"+v, l, p(10.6, 10), p(-5, 10))
+		wall("west"+v, l, p(-5, 10), p(-5, 0))
+		wall("between"+v, l, p(0, 0), p(0, 7.25))
+	}
+	wall("wall1202", 1, p(0, 7.25), p(10.6, 7.25))
+	wall("wall1303", 2, p(-5, 7.25), p(0, 7.25))
+	door("door1202", "1202", 1, p(2.4, 7.25), "wall1202", 2.4)
+	door("door1303", "1303", 2, p(-2, 7.25), "wall1303", 3)
+	door("front", "", 1, p(0, 10), "bottom1", 10.6)
 	add(plan.Object{ID: "door", Kind: "door", Level: 2, Point: p(2.4, 7.25), W: 1.2, H: .14, Room: "1302", Anchor: &plan.Anchor{Kind: "wall", ID: "wall", X: 2.4}})
 	add(plan.Object{ID: "entrance", Name: "Вход", Kind: "entrance", Point: p(0, 9.7), Level: 1})
 	add(plan.Object{ID: "cool", Name: "Кулер", Kind: "cooler", Point: p(.5, .7), W: .5, H: .5, Level: 2, Room: "1302"})

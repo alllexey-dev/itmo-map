@@ -1,481 +1,479 @@
 import { useState } from 'react'
+import { Button } from '@astryxdesign/core/Button'
+import { ButtonGroup } from '@astryxdesign/core/ButtonGroup'
+import { IconButton } from '@astryxdesign/core/IconButton'
+import { Selector } from '@astryxdesign/core/Selector'
+import { HStack, VStack } from '@astryxdesign/core/Stack'
+import { Text } from '@astryxdesign/core/Text'
 import {
   AlignHorizontalJustifyCenter,
+  AlignHorizontalSpaceAround,
+  AlignStartHorizontal,
   AlignVerticalJustifyCenter,
+  AlignVerticalSpaceAround,
+  BookmarkPlus,
   Copy,
+  FlipHorizontal2,
+  ListOrdered,
+  Minus,
+  Plus,
   RotateCw,
   Trash2,
 } from 'lucide-react'
-import type { Building, MapObject as Item, Point } from '../model'
-import {
-  align,
-  attach,
-  descendants,
-  distance,
-  heading,
-  nearestWall,
-  outline,
-  plus,
-  rotate,
-  structural,
-  transform,
-  update,
-  zero,
-} from './geometry'
-import { label } from './library'
-import { NumberField, When, Pick } from './Fields'
-import { Binding } from './Roster'
+import { orient } from '../frame'
+import type { Building, MapObject } from '../model'
+import { floorText } from '../viewer/catalog'
+import { count, nameOf, numbersText, seatsText } from './changes'
+import { resized } from './Canvas'
+import { Binding, Exact, TypeFields, withProp } from './Exact'
+import { Field, Frame, More, Num, Pair } from './Fields'
+import { structural } from './geometry'
+import { area, deskOf, kidsOf, rename, seat, seatsOn, type Edit } from './plan'
 
-interface Props {
-  b: Building
-  items: Item[]
-  save: (b: Building) => void
+export interface Actions {
+  close: () => void
+  commit: (edits: Edit[], select?: string[]) => void
+  apply: (next: Building) => void
+  duplicate: () => void
+  turn: (angle: number) => void
   remove: () => void
-  duplicate: (dx?: number, dy?: number, count?: number) => void
-  template: () => void
+  /** One line through the first object, in its own direction. */
+  align: () => void
+  spread: () => void
+  /** The middles on one line of the plan, or at equal distances along it. */
+  line: (axis: 'x' | 'y', isEven: boolean) => void
+  repeat: (dx: number, dy: number, times: number) => void
+  saveTemplate: () => void
+  number: () => void
+  select: (ids: string[]) => void
 }
 
-function Properties({ b, item, edit }: { b: Building; item: Item; edit: (patch: Partial<Item>) => void }) {
-  const block = descendants(b.objects, [item.id])
-  const peers = b.objects.filter((o) => o.level === item.level && !block.has(o.id))
-  const rooms = peers.filter((o) => o.kind === 'room')
-  const anchor = item.anchor
-  const parent = peers.find((o) => o.id === anchor?.id)
-  const props = item.props || {}
-  const fields = b.types[item.kind]?.fields || []
-  function prop(k: string, v: string) {
-    const changed = { ...props, [k]: v }
-    if (!v) delete changed[k]
-    edit({ props: changed })
-  }
-  function reanchor(target: Item, kind: 'corner' | 'parent' | 'wall', vertex = 0) {
-    edit(attach(item, target, kind, vertex))
-  }
-  function vertex(i: number, p: Point) {
-    const polygon = outline(item).map((v, n) => (i === n ? p : v))
-    edit({ polygon })
-  }
-  const describe = (o: Item) => label(b, o.kind) + ' ' + (o.name || o.id.slice(0, 6))
-  const side = item.kind === 'seat'
+function Tools({ a, isTurnable = true }: { a: Actions; isTurnable?: boolean }) {
   return (
-    <>
-      <section>
-        <label>
-          {side ? 'Номер места' : 'Название'}
-          <input
-            value={item.name}
-            onChange={(e) =>
-              edit({
-                name: e.target.value,
-                booking: item.booking ? { ...item.booking, confirmed: false } : undefined,
-              })
-            }
-          />
-        </label>
-        {side &&
-          b.objects.some(
-            (o) => o !== item && o.kind === 'seat' && o.name && o.name === item.name && o.room === item.room
-          ) && <p className="ed-warn">Номер уже занят</p>}
-        {item.kind === 'room' && (
-          <label>
-            Подпись
-            <input value={props.title || ''} onChange={(e) => prop('title', e.target.value)} />
-          </label>
-        )}
-        {!structural(item) && (
-          <div className="ed-pick">
-            Помещение
-            <Pick
-              items={rooms}
-              current={item.room}
-              name="Помещение"
-              empty="Не указано"
-              describe={describe}
-              choose={(room) => edit({ room: room || undefined })}
-            />
-          </div>
-        )}
-        {side && (
-          <label>
-            Стул
-            <select value={props.side || 'left'} onChange={(e) => prop('side', e.target.value)}>
-              <option value="left">Слева</option>
-              <option value="right">Справа</option>
-            </select>
-          </label>
-        )}
-        {item.kind === 'door' && (
-          <label>
-            Открывание
-            <select value={props.swing || ''} onChange={(e) => prop('swing', e.target.value)}>
-              <option value="">Не задано</option>
-              <option value="left">Влево</option>
-              <option value="right">Вправо</option>
-            </select>
-          </label>
-        )}
-        {(item.kind === 'wall' || item.kind === 'door') && (
-          <details>
-            <summary>Смежные помещения</summary>
-            {rooms.map((room) => {
-              const connects = (props.connects || '').split(',').filter(Boolean)
-              return (
-                <label key={room.id}>
-                  <input
-                    type="checkbox"
-                    checked={connects.includes(room.id)}
-                    onChange={(e) =>
-                      prop(
-                        'connects',
-                        (e.target.checked
-                          ? [...connects, room.id]
-                          : connects.filter((id) => id !== room.id)
-                        ).join(',')
-                      )
-                    }
-                  />
-                  {room.name || room.id.slice(0, 6)}
-                </label>
-              )
-            })}
-          </details>
-        )}
-        {fields.map((field) => {
-          const [key, type] = field.split(':')
-          return (
-            <label key={key}>
-              {key}
-              {type === 'boolean' ? (
-                <select value={props[key] || ''} onChange={(e) => prop(key, e.target.value)}>
-                  <option value="">Не задано</option>
-                  <option value="true">Да</option>
-                  <option value="false">Нет</option>
-                </select>
-              ) : (
-                <input
-                  type={type === 'number' ? 'number' : 'text'}
-                  value={props[key] || ''}
-                  onChange={(e) => prop(key, e.target.value)}
-                />
-              )}
-            </label>
-          )
-        })}
-      </section>
-      {side && <Binding b={b} item={item} edit={edit} />}
-      <section>
-        <h4>Координаты · м</h4>
-        <div className="ed-pair">
-          {(['x', 'y'] as const).map((axis) => (
-            <NumberField
-              key={axis}
-              name={axis.toUpperCase()}
-              value={item[axis]}
-              onChange={(n) =>
-                edit(
-                  transform(b.objects, [item.id], { ...zero, [axis]: n - item[axis] }).find(
-                    (o) => o.id === item.id
-                  )!
-                )
-              }
-            />
-          ))}
-          {!item.polygon?.length &&
-            (['w', 'h'] as const).map((axis) => (
-              <NumberField
-                key={axis}
-                name={axis === 'w' ? 'Ширина' : 'Глубина'}
-                min={0.01}
-                value={item[axis] || 0.6}
-                onChange={(v) => edit({ [axis]: v })}
-              />
-            ))}
-        </div>
-        {item.kind !== 'door' && (
-          <NumberField
-            name="Угол, °"
-            value={item.angle || 0}
-            onChange={(n) => {
-              const turn = n - (item.angle || 0)
-              edit({ angle: n, polygon: item.polygon?.map((p) => rotate(p, turn, item)) })
-            }}
-          />
-        )}
-        {item.polygon?.length && (
-          <details>
-            <summary>Контур · {item.polygon.length} точек</summary>
-            {item.polygon.map((p, i) => (
-              <div className="ed-flex" key={i}>
-                <div className="ed-pair">
-                  <NumberField name={'X' + (i + 1)} value={p.x} onChange={(x) => vertex(i, { x, y: p.y })} />
-                  <NumberField name={'Y' + (i + 1)} value={p.y} onChange={(y) => vertex(i, { y, x: p.x })} />
-                </div>
-                {item.kind !== 'wall' && (
-                  <>
-                    <button
-                      title="Добавить вершину"
-                      onClick={() => {
-                        const polygon = [...item.polygon!],
-                          q = polygon[(i + 1) % polygon.length]
-                        polygon.splice(i + 1, 0, { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 })
-                        edit({ polygon })
-                      }}
-                    >
-                      +
-                    </button>
-                    <button
-                      title="Удалить вершину"
-                      disabled={item.polygon!.length <= 3}
-                      onClick={() => edit({ polygon: item.polygon!.filter((_, j) => i !== j) })}
-                    >
-                      −
-                    </button>
-                  </>
-                )}
-              </div>
-            ))}
-            {item.kind === 'room' && (
-              <button
-                onClick={() => {
-                  const points = outline(item)
-                  const longest = points
-                    .map((a, i) => ({ a, b: points[(i + 1) % points.length] }))
-                    .sort((a, b) => distance(b.a, b.b) - distance(a.a, a.b))[0]
-                  edit({ angle: heading(longest.a, longest.b) })
-                }}
-              >
-                Ось по длинной стене
-              </button>
-            )}
-          </details>
-        )}
-      </section>
-      {!structural(item) && (
-        <section>
-          <h4>Физическая привязка</h4>
-          <Pick
-            items={item.kind === 'door' ? peers.filter((o) => o.kind === 'wall') : peers}
-            name="Физическая привязка"
-            empty="Свободно"
-            current={parent?.id}
-            describe={describe}
-            choose={(id) => {
-              const next = peers.find((o) => o.id === id)
-              if (!next) edit({ anchor: undefined })
-              else reanchor(next, next.kind === 'wall' ? 'wall' : 'parent')
-            }}
-          />
-          {anchor?.kind === 'corner' && anchor.x < 0 && (
-            <p className="ed-warn">Вершина удалена. Выберите другую точку.</p>
-          )}
-          {anchor && !parent && (
-            <button className="ed-warn" onClick={() => edit({ anchor: undefined })}>
-              Потеряна · отвязать
-            </button>
-          )}
-          {item.kind === 'door' && !parent && (
-            <button
-              onClick={() => {
-                const next = nearestWall(peers, item)
-                if (next) edit(next)
-                else alert('Переместите дверь ближе к стене')
-              }}
-            >
-              К ближайшей стене
-            </button>
-          )}
-          {parent && anchor && (
-            <>
-              {item.kind !== 'door' && (
-                <label>
-                  Режим
-                  <select
-                    value={anchor.kind}
-                    onChange={(e) => reanchor(parent, e.target.value as typeof anchor.kind)}
-                  >
-                    <option value="parent">За объектом</option>
-                    {parent.kind === 'wall' && <option value="wall">Вдоль стены</option>}
-                    <option value="corner">Вершина</option>
-                  </select>
-                </label>
-              )}
-              {anchor.kind === 'corner' ? (
-                <label>
-                  Вершина
-                  <select
-                    value={anchor.x}
-                    onChange={(e) => reanchor(parent, 'corner', Number(e.target.value))}
-                  >
-                    {outline(parent).map((_, i) => (
-                      <option key={i} value={i}>
-                        {i + 1}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : (
-                anchor.kind === 'wall' && (
-                  <NumberField
-                    name="От начала стены, м"
-                    min={0}
-                    value={anchor.x}
-                    onChange={(x) => {
-                      const [a, c] = outline(parent)
-                      edit(plus(a, rotate({ x, y: anchor.y }, heading(a, c))))
-                    }}
-                  />
-                )
-              )}
-            </>
-          )}
-        </section>
+    <HStack gap={1}>
+      {isTurnable && (
+        <IconButton
+          label="Повернуть"
+          tooltip="Повернуть · R"
+          icon={<RotateCw size={16} />}
+          onClick={() => a.turn(90)}
+        />
       )}
-      {props.templateId && (
-        <section>
-          <h4>
-            {b.templates?.[props.templateId]?.name} · v{props.templateVersion}
-          </h4>
-          <label>
-            <input
-              type="checkbox"
-              checked={props.templatePinned === 'true'}
-              onChange={(e) => prop('templatePinned', String(e.target.checked))}
-            />
-            Закрепить версию
-          </label>
-          {props.templateOverride === 'true' && <p>Размер изменён вручную</p>}
-          <button
-            onClick={() =>
-              edit({
-                props: Object.fromEntries(Object.entries(props).filter(([k]) => !k.startsWith('template'))),
-              })
-            }
-          >
-            Отделить
-          </button>
-        </section>
-      )}
-      <section>
-        <details>
-          <summary>Поиск и видимость</summary>
-          <label>
-            Синонимы через запятую
-            <input value={props.aliases || ''} onChange={(e) => prop('aliases', e.target.value)} />
-          </label>
-          <When name="Показывать с" value={props.visibleFrom} onChange={(v) => prop('visibleFrom', v)} />
-          <When name="Показывать до" value={props.visibleUntil} onChange={(v) => prop('visibleUntil', v)} />
-          <label>
-            Проверено
-            <input
-              type="date"
-              value={props.checked || ''}
-              onChange={(e) => prop('checked', e.target.value)}
-            />
-          </label>
-          {item.kind === 'room' && (
-            <label>
-              ИСУ
-              <input value={item.isu || ''} onChange={(e) => edit({ isu: e.target.value })} />
-            </label>
-          )}
-          <p>ID: {item.id}</p>
-        </details>
-      </section>
-    </>
+      <IconButton
+        label="Дублировать"
+        tooltip="Дублировать · ⌘D"
+        icon={<Copy size={16} />}
+        onClick={a.duplicate}
+      />
+      <IconButton
+        label="Сохранить как шаблон"
+        tooltip="Сохранить как шаблон"
+        icon={<BookmarkPlus size={16} />}
+        onClick={a.saveTemplate}
+      />
+      <IconButton label="Удалить" tooltip="Удалить · Del" icon={<Trash2 size={16} />} onClick={a.remove} />
+    </HStack>
   )
 }
 
-export function Inspector({ b, items, save, remove, duplicate, template }: Props) {
-  const [offset, setOffset] = useState({ x: 1.75, y: 0 })
-  const [count, setCount] = useState(2)
-  const ids = items.map((o) => o.id)
-  const single = items.length === 1 ? items[0] : undefined
-  const apply = (objects: Item[]) => save({ ...b, objects })
-  function edit(patch: Partial<Item>) {
-    apply(
-      update(
-        b.objects,
-        items.map((o) => {
-          const changed = { ...o, ...patch }
-          if ((patch.w || patch.h) && o.props?.templateId)
-            changed.props = { ...changed.props, templateOverride: 'true' }
-          return changed
-        })
+/** Copies at a step given in metres: rows of desks in a lecture hall. */
+function Repeat({ a }: { a: Actions }) {
+  const [step, setStep] = useState({ x: 1.75, y: 0 })
+  const [times, setTimes] = useState(2)
+  return (
+    <More title="Повторить с шагом">
+      {() => (
+        <>
+          <Pair>
+            <Num label="Вправо, м" value={step.x} save={(x) => setStep({ ...step, x })} />
+            <Num label="Вниз, м" value={step.y} save={(y) => setStep({ ...step, y })} />
+            <Num label="Копий" value={times} min={1} max={64} step={1} digits={0} save={setTimes} />
+          </Pair>
+          <Button label="Повторить" width="100%" onClick={() => a.repeat(step.x, step.y, times)} />
+        </>
+      )}
+    </More>
+  )
+}
+
+function Desk({ b, desk, a }: { b: Building; desk: MapObject; a: Actions }) {
+  const kids = kidsOf(b.objects, desk.id)
+  const left = seatsOn(desk, kids, 'left'),
+    right = seatsOn(desk, kids, 'right')
+  const room = b.objects.find((o) => o.id === desk.room)
+  const seats = [...left, ...right]
+  const others = b.objects.filter(
+    (o) => o.kind === 'seat' && o.room === desk.room && deskOf(o) !== desk.id && o.name
+  )
+  // Sides are named by where they are on the screen, not in the desk's own frame.
+  const d = orient({ x: -1, y: 0 }, (desk.angle ?? 0) - b.bearing)
+  const isAcross = Math.abs(d.x) > Math.abs(d.y)
+  const names = isAcross ? ['Слева', 'Справа'] : ['Сверху', 'Снизу']
+  const columns = [
+    { side: 'left' as const, seats: left },
+    { side: 'right' as const, seats: right },
+  ]
+  if (isAcross ? d.x > 0 : d.y > 0) columns.reverse()
+  const along = orient({ x: 0, y: 1 }, (desk.angle ?? 0) - b.bearing)
+  const isReversed = isAcross ? along.y < 0 : along.x < 0
+  const set = (n: number, m: number) => a.commit(seat(desk, desk, kids, n, m))
+  return (
+    <Frame
+      title={nameOf(b, desk)}
+      hint={[room && (room.name || nameOf(b, room)), numbersText(seats) || seatsText(seats.length)]
+        .filter(Boolean)
+        .join(' · ')}
+      close={a.close}
+    >
+      <div className="editor-sides">
+        {columns.map(({ side, seats: own }, i) => {
+          const change = (n: number) =>
+            side === 'left' ? set(left.length + n, right.length) : set(left.length, right.length + n)
+          return (
+            <VStack key={side} gap={2}>
+              <HStack hAlign="between" vAlign="center">
+                <Text type="supporting" color="secondary">
+                  {names[i]}
+                </Text>
+                <ButtonGroup label={`Места: ${names[i].toLowerCase()}`} size="sm">
+                  <IconButton
+                    label="Убрать место"
+                    icon={<Minus size={14} />}
+                    isDisabled={!own.length}
+                    onClick={() => change(-1)}
+                  />
+                  <IconButton
+                    label="Добавить место"
+                    icon={<Plus size={14} />}
+                    isDisabled={own.length > 11}
+                    onClick={() => change(1)}
+                  />
+                </ButtonGroup>
+              </HStack>
+              {(isReversed ? [...own].reverse() : own).map((s) => (
+                <Field
+                  key={s.id}
+                  label="Номер места"
+                  isLabelHidden
+                  placeholder="Номер"
+                  value={s.name}
+                  taken={(v) =>
+                    v && [...others, ...seats.filter((o) => o !== s)].some((o) => o.name === v)
+                      ? 'Уже есть'
+                      : undefined
+                  }
+                  save={(name) => a.commit([rename(s, name)])}
+                />
+              ))}
+            </VStack>
+          )
+        })}
+      </div>
+      {seats.some((s) => !s.name) && (
+        <Button
+          label="Дать свободные номера"
+          icon={<ListOrdered size={16} />}
+          width="100%"
+          onClick={a.number}
+        />
+      )}
+      <Pair>
+        <Num
+          label="Ширина, м"
+          value={desk.w ?? 0.6}
+          min={0.2}
+          max={20}
+          save={(w) => a.apply(resized(b, desk, { w }))}
+        />
+        <Num
+          label="Длина, м"
+          value={desk.h ?? 0.6}
+          min={0.2}
+          max={20}
+          save={(h) => a.apply(resized(b, desk, { h }))}
+        />
+      </Pair>
+      <Tools a={a} />
+      <VStack gap={2}>
+        <Repeat a={a} />
+        <Exact b={b} item={desk} commit={a.commit} />
+      </VStack>
+    </Frame>
+  )
+}
+
+function Seat({ b, item, a }: { b: Building; item: MapObject; a: Actions }) {
+  const others = b.objects.filter((o) => o.kind === 'seat' && o.room === item.room && o.id !== item.id)
+  const desk = deskOf(item)
+  return (
+    <Frame title={nameOf(b, item)} hint={desk ? 'За столом' : 'Стоит отдельно'} close={a.close}>
+      <Field
+        label="Номер"
+        value={item.name}
+        placeholder="Без номера студенты его не увидят"
+        taken={(v) => (v && others.some((o) => o.name === v) ? 'Такой номер уже есть' : undefined)}
+        save={(name) => a.commit([rename(item, name)])}
+      />
+      <Binding key={`${item.booking?.target}`} b={b} item={item} commit={a.commit} />
+      <Field
+        label="Что рядом"
+        rows={2}
+        placeholder="Например, у окна"
+        value={item.props?.description ?? ''}
+        save={(v) => a.commit([withProp(item, 'description', v)])}
+      />
+      {desk ? <Button label="К столу" width="100%" onClick={() => a.select([desk])} /> : <Tools a={a} />}
+      <VStack gap={2}>
+        {!desk && <Repeat a={a} />}
+        <Exact b={b} item={item} commit={a.commit} />
+      </VStack>
+    </Frame>
+  )
+}
+
+const ROOM_TYPES = [
+  ['education', 'Аудитория'],
+  ['office', 'Кабинет'],
+  ['coworking', 'Коворкинг'],
+  ['meetingroom', 'Переговорная'],
+  ['conferenceroom', 'Зал'],
+  ['library', 'Библиотека'],
+  ['canteen', 'Столовая'],
+  ['cloakroom', 'Гардероб'],
+  ['restroom.unisex', 'Общий туалет'],
+  ['restroom.male', 'Мужской туалет'],
+  ['restroom.female', 'Женский туалет'],
+  ['unspecified', 'Другое'],
+]
+function Room({ b, room, a }: { b: Building; room: MapObject; a: Actions }) {
+  const seats = b.objects.filter((o) => o.kind === 'seat' && o.room === room.id)
+  const type = room.props?.subclass || 'unspecified'
+  const options = ROOM_TYPES.map(([value, label]) => ({ value, label }))
+  if (!ROOM_TYPES.some(([v]) => v === type)) options.push({ value: type, label: 'Как в источнике' })
+  return (
+    <Frame
+      title={nameOf(b, room)}
+      hint={[
+        room.polygon && `${Math.round(area(room.polygon))} м²`,
+        seats.length > 0 && seatsText(seats.length),
+        floorText(room.level),
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      close={a.close}
+    >
+      <Field
+        label={room.kind === 'room' ? 'Номер' : 'Подпись'}
+        value={room.name}
+        save={(name) => a.commit([{ ...room, name }])}
+      />
+      {room.kind === 'room' && (
+        <>
+          <Field
+            label="Название"
+            value={room.props?.title ?? ''}
+            placeholder="Если есть"
+            save={(v) => a.commit([withProp(room, 'title', v)])}
+          />
+          <Selector
+            label="Что здесь"
+            width="100%"
+            value={type}
+            options={options}
+            onChange={(v) => a.commit([withProp(room, 'subclass', v)])}
+          />
+        </>
+      )}
+      <Button
+        label={room.kind === 'room' ? 'Удалить комнату' : 'Удалить коридор'}
+        icon={<Trash2 size={16} />}
+        width="100%"
+        onClick={a.remove}
+      />
+      <Exact b={b} item={room} commit={a.commit} />
+    </Frame>
+  )
+}
+
+function Many({ b, chosen, a }: { b: Building; chosen: MapObject[]; a: Actions }) {
+  const seats = chosen.flatMap((o) => (o.kind === 'seat' ? [o] : kidsOf(b.objects, o.id)))
+  const isFurniture = !chosen.some(structural)
+  const [first] = chosen
+  const resize = (size: Partial<MapObject>) =>
+    a.apply(
+      chosen.reduce(
+        (next, o) =>
+          resized(
+            next,
+            next.objects.find((v) => v.id === o.id)!,
+            size
+          ),
+        b
       )
     )
-  }
   return (
-    <>
-      <section>
-        <div className="ed-flex">
-          <h3>{single ? label(b, single.kind) : 'Выбрано: ' + ids.length}</h3>
-          <button title="Дублировать (Ctrl+D)" onClick={() => duplicate()}>
-            <Copy />
-          </button>
-          <button title="Повернуть на 90°" onClick={() => apply(transform(b.objects, ids, zero, 90))}>
-            <RotateCw />
-          </button>
-          <button className="ed-warn" title="Удалить" onClick={remove}>
-            <Trash2 />
-          </button>
-        </div>
-        {!single && (
+    <Frame
+      title={count(chosen.length, ['объект', 'объекта', 'объектов'])}
+      hint={seats.length ? seatsText(seats.filter((s) => s.kind === 'seat').length) : undefined}
+      close={a.close}
+    >
+      <VStack gap={2}>
+        {isFurniture && (
           <>
-            <div className="ed-flex">
-              {(['x', 'y'] as const).map((axis) => (
-                <button key={axis} onClick={() => apply(align(b.objects, ids, axis, false))}>
-                  {axis === 'x' ? <AlignHorizontalJustifyCenter /> : <AlignVerticalJustifyCenter />}По{' '}
-                  {axis.toUpperCase()}
-                </button>
-              ))}
-            </div>
-            {items.length > 2 && (
-              <div className="ed-flex">
-                {(['x', 'y'] as const).map((axis) => (
-                  <button key={axis} onClick={() => apply(align(b.objects, ids, axis, true))}>
-                    Разнести {axis.toUpperCase()}
-                  </button>
-                ))}
-              </div>
-            )}
-            {items.every((o) => !o.polygon?.length) && (
-              <div className="ed-pair">
-                <NumberField
-                  name="Ширина всем"
-                  min={0.01}
-                  value={items[0].w || 0.6}
-                  onChange={(w) => edit({ w })}
-                />
-                <NumberField
-                  name="Глубина всем"
-                  min={0.01}
-                  value={items[0].h || 0.6}
-                  onChange={(h) => edit({ h })}
-                />
-              </div>
-            )}
+            <Button
+              label="Выровнять в ряд"
+              icon={<AlignStartHorizontal size={16} />}
+              width="100%"
+              onClick={a.align}
+            />
+            <Button
+              label="Одинаковые промежутки"
+              icon={<AlignHorizontalSpaceAround size={16} />}
+              width="100%"
+              isDisabled={chosen.length < 3}
+              onClick={a.spread}
+            />
           </>
         )}
-        {!items.some(structural) && (
-          <details>
-            <summary>Повторить или сохранить</summary>
-            <div className="ed-pair">
-              <NumberField name="Шаг X, м" value={offset.x} onChange={(x) => setOffset({ ...offset, x })} />
-              <NumberField name="Шаг Y, м" value={offset.y} onChange={(y) => setOffset({ ...offset, y })} />
-            </div>
-            <NumberField
-              name="Копий"
-              value={count}
-              min={1}
-              max={64}
-              onChange={(n) => setCount(Math.floor(n))}
-            />
-            <button onClick={() => duplicate(offset.x, offset.y, count)}>Повторить</button>
-            <button onClick={template}>В шаблоны</button>
-          </details>
+        {seats.some((s) => s.kind === 'seat' && !s.name) && (
+          <Button
+            label="Дать свободные номера"
+            icon={<ListOrdered size={16} />}
+            width="100%"
+            onClick={a.number}
+          />
         )}
-      </section>
-      {single && <Properties b={b} item={single} edit={edit} />}
-    </>
+      </VStack>
+      <Tools a={a} />
+      <VStack gap={2}>
+        <More title="Точно по осям плана">
+          {() => (
+            <>
+              <HStack gap={1}>
+                <IconButton
+                  label="Одна координата X"
+                  tooltip="Одна координата X"
+                  icon={<AlignHorizontalJustifyCenter size={16} />}
+                  onClick={() => a.line('x', false)}
+                />
+                <IconButton
+                  label="Одна координата Y"
+                  tooltip="Одна координата Y"
+                  icon={<AlignVerticalJustifyCenter size={16} />}
+                  onClick={() => a.line('y', false)}
+                />
+                <IconButton
+                  label="Разнести поровну по X"
+                  tooltip="Разнести поровну по X"
+                  icon={<AlignHorizontalSpaceAround size={16} />}
+                  isDisabled={chosen.length < 3}
+                  onClick={() => a.line('x', true)}
+                />
+                <IconButton
+                  label="Разнести поровну по Y"
+                  tooltip="Разнести поровну по Y"
+                  icon={<AlignVerticalSpaceAround size={16} />}
+                  isDisabled={chosen.length < 3}
+                  onClick={() => a.line('y', true)}
+                />
+              </HStack>
+              {chosen.every((o) => !o.polygon?.length) && (
+                <Pair>
+                  <Num label="Ширина всем, м" value={first.w ?? 0.6} min={0.01} save={(w) => resize({ w })} />
+                  <Num
+                    label="Глубина всем, м"
+                    value={first.h ?? 0.6}
+                    min={0.01}
+                    save={(h) => resize({ h })}
+                  />
+                </Pair>
+              )}
+            </>
+          )}
+        </More>
+        {isFurniture && <Repeat a={a} />}
+      </VStack>
+    </Frame>
+  )
+}
+
+export function Inspector({ b, chosen, a }: { b: Building; chosen: MapObject[]; a: Actions }) {
+  if (!chosen.length) return null
+  if (chosen.length > 1) return <Many key={chosen.map((o) => o.id).join()} b={b} chosen={chosen} a={a} />
+  const [o] = chosen
+  if (o.kind === 'desk') return <Desk key={o.id} b={b} desk={o} a={a} />
+  if (o.kind === 'seat') return <Seat key={o.id} b={b} item={o} a={a} />
+  if (o.kind === 'room' || o.kind === 'corridor') return <Room key={o.id} b={b} room={o} a={a} />
+  if (o.kind === 'wall') {
+    const [p, q] = [o.polygon![0], o.polygon!.at(-1)!]
+    return (
+      <Frame
+        key={o.id}
+        title={o.name || 'Стена'}
+        hint={`${Math.hypot(p.x - q.x, p.y - q.y)
+          .toFixed(1)
+          .replace('.', ',')} м`}
+        close={a.close}
+      >
+        {/* An imported wall is the line of one of its sides: it has no thickness to set. */}
+        {!!o.h && (
+          <Num label="Толщина, м" value={o.h} min={0.05} max={2} save={(h) => a.commit([{ ...o, h }])} />
+        )}
+        <Button label="Удалить стену" icon={<Trash2 size={16} />} width="100%" onClick={a.remove} />
+        <Field label="Подпись" value={o.name} save={(name) => a.commit([{ ...o, name }])} />
+        <Exact b={b} item={o} commit={a.commit} />
+      </Frame>
+    )
+  }
+  if (o.kind === 'door')
+    return (
+      <Frame key={o.id} title={o.name || 'Дверь'} close={a.close}>
+        <Num
+          label="Ширина, м"
+          value={o.w ?? 0.9}
+          min={0.4}
+          max={6}
+          step={0.1}
+          save={(w) => a.commit([{ ...o, w }])}
+        />
+        <HStack gap={1}>
+          <IconButton
+            label="Открывать в другую сторону"
+            tooltip="Открывать в другую сторону · R"
+            icon={<FlipHorizontal2 size={16} />}
+            onClick={() => a.turn(180)}
+          />
+          <IconButton
+            label="Удалить"
+            tooltip="Удалить · Del"
+            icon={<Trash2 size={16} />}
+            onClick={a.remove}
+          />
+        </HStack>
+        <Field label="Подпись" value={o.name} save={(name) => a.commit([{ ...o, name }])} />
+        <Exact b={b} item={o} commit={a.commit} />
+      </Frame>
+    )
+  const isFurniture = o.kind === 'chair'
+  return (
+    <Frame
+      key={o.id}
+      title={nameOf(b, o)}
+      hint={isFurniture ? 'Просто мебель, без брони' : undefined}
+      close={a.close}
+    >
+      <Field
+        label="Подпись"
+        value={o.name}
+        placeholder={isFurniture ? 'Не нужна' : nameOf(b, { ...o, name: '' })}
+        save={(name) => a.commit([{ ...o, name }])}
+      />
+      <TypeFields b={b} item={o} commit={a.commit} />
+      <Tools a={a} />
+      <VStack gap={2}>
+        <Repeat a={a} />
+        <Exact b={b} item={o} commit={a.commit} />
+      </VStack>
+    </Frame>
   )
 }

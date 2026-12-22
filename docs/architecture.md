@@ -9,6 +9,7 @@ One Go program owns the write side. PostgreSQL holds editable documents and revi
 - Editing works on a snapshot with an expected revision. A stale write must fail explicitly. A correction does not change the stored upstream input. A draft is not public.
 - Publication validates a complete revision and projects only allowed public data. Write every dependency before replacing the manifest. Withdrawal takes priority over retention. No admin requests are needed to browse.
 - The editor and viewer share the contract, not authorization. The server checks privileges; hiding a button does not grant or revoke access. MyITMO availability, owner names and private overlays do not belong in static files.
+- Appearance comes from the shared frame package and Astryx components with theme tokens. The logic of the UI (walls, plan edits, the list of changes, search, routes) lives in files without React and is tested with plain Node. The address prefix is a build setting (`ui/src/base.ts`), not a server route.
 - Keep publication and authoring independent of deployment. No credentials, real floor archives, user data or server configuration in Git. Synthetic fixtures exercise the whole flow.
 
 ## Ownership

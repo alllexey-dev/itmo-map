@@ -1,4 +1,4 @@
-# Public viewer and Studio preview
+# Public viewer and the editor's preview
 
 `Viewer` renders a single building. The shell selects it with `?building=<id>`
 and passes the decoded object ID from `/p/<id>` as `initialId`. Floor point
@@ -11,6 +11,18 @@ Search covers the building, not only the current floor. Use the result list
 instead of the SVG for keyboard or screen reader access. On the focused plan,
 use arrows to pan, +/- to zoom, Home to refit, Enter to choose the center,
 and Escape to back out. On touch screens use a drag or two-finger pinch.
+
+On a phone (up to 760 px) the plan fills the screen: the shell passes the account
+menu into the search bar instead of drawing the header.
+
+- `catalog.ts`: names, categories, search and links. `trip.ts`: the text of a
+  route, nearby places and closures. `layout.ts`: what fits on the screen.
+- `walls.ts` turns walls into solid outlines, for the editor too. It joins the
+  sides of one outline, takes a wall with `h` as a centre line, cuts openings at
+  doors, and leaves a side that closes nothing as a line. Close up, walls get
+  height (1.2 m) with a fixed viewpoint.
+- `MapView.tsx` draws the plan; the editor has a canvas of its own
+  (`../editor/Canvas.tsx`) with the same `symbols.tsx` and `plan.css`.
 
 ## Routing
 

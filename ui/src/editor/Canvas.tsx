@@ -1,533 +1,898 @@
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+  type Ref,
+} from 'react'
+import { HStack } from '@astryxdesign/core/Stack'
+import { Text } from '@astryxdesign/core/Text'
+import { Move } from 'lucide-react'
 import { orient } from '../frame'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { PointerEvent, MutableRefObject } from 'react'
-import { Crosshair, Minus, Plus, Scan } from 'lucide-react'
-import type { Building, Edge, MapObject as Item, Point } from '../model'
-import { closed } from '../viewer/routes'
-import { symbol } from '../viewer/MapView'
-import { bounds, distance, minus, outline, plus, structural, transform, update, zero } from './geometry'
-import { label } from './library'
-import { inView, pickWall, wallPath } from './rendering'
+import type { Building, Edge, MapObject, Point, RouteNode } from '../model'
+import { inspectable } from '../viewer/catalog'
+import {
+  bounds,
+  cameraFor,
+  clamp,
+  corners,
+  floorGeometry,
+  labelsFor,
+  projects,
+  type Camera,
+} from '../viewer/layout'
+import { Areas, Furnishings, Label, SeatNumbers, WallTops } from '../viewer/MapView'
+import type { Target } from './changes'
+import { copyGroup, nearestWall as wallFor, structural, transform, zero } from './geometry'
+import {
+  applyEdits,
+  build,
+  changedOf,
+  deskOf,
+  direction,
+  dragCorner,
+  edgeKey,
+  edgesOf,
+  familyOf,
+  isClosed,
+  isItem,
+  kidsOf,
+  movers,
+  onSegment,
+  roomAngle,
+  roomAt,
+  roomOf,
+  seat,
+  seatsOn,
+  settle,
+  shifted,
+  snap,
+  toLocal,
+  toWorld,
+  turned,
+  wallsAlong,
+  type Guide,
+  type Stamp,
+} from './plan'
+import '../viewer/plan.css'
 
+export type Tool =
+  | { id: 'select' }
+  | { id: 'pan' }
+  | { id: 'place'; stamp: Stamp }
+  | { id: 'wall' }
+  | { id: 'room'; kind: 'room' | 'corridor' }
+  | { id: 'door' }
+  | { id: 'number'; next: number }
+  | { id: 'paths'; isAdding?: boolean }
+
+type Drag =
+  | { kind: 'pan' }
+  | { kind: 'move'; from: Point; items: MapObject[]; isCopy?: boolean }
+  | { kind: 'turn'; item: MapObject }
+  | { kind: 'size'; item: MapObject; x: number; y: number }
+  | { kind: 'corner'; corner: Point }
+  | { kind: 'node'; from: Point; nodes: RouteNode[] }
+  | { kind: 'frame'; from: Point }
+
+export interface View {
+  zoom: (factor: number) => void
+  /** Shows the whole floor, or these objects. */
+  fit: (objects?: MapObject[]) => void
+  centre: () => Point
+}
 interface Props {
-  b: Building
-  overlay?: Building
+  building: Building
+  /** Another version of the plan, drawn as an outline. */
+  compare?: Building
   level: number
-  ids: string[]
+  tool: Tool
+  selection: string[]
+  isSnapping: boolean
+  /** Changing `key` brings the object into view. */
+  focus?: { at: MapObject | Target; key: number }
+  passage?: string
+  /** Chosen points of the routes. */
+  points: string[]
+  /** Passages of the tested route, by `edgeKey`. */
+  route?: Set<string>
   select: (ids: string[]) => void
-  tool: string
-  graph: boolean
-  path?: Edge[]
-  snap: boolean
-  save: (b: Building) => void
-  place: (p: Point) => void
-  focus?: Point
-  center: MutableRefObject<Point>
-}
-interface Gesture {
-  kind: 'pan' | 'move' | 'box' | 'vertex' | 'node' | 'place'
-  start: Point
-  pixel: Point
-  center: Point
-  ids: string[]
-  vertex?: number
-  current?: Point
-  draft?: Building
-  guides?: Partial<Point>
+  /** One step of the history. */
+  apply: (next: Building, select?: string[]) => void
+  pickPassage: (edge: Edge) => void
+  pickPoints: (ids: string[]) => void
+  addNode: (at: Point) => void
+  numbered: (seat: MapObject) => void
+  done: (keepTool: boolean) => void
+  view: Ref<View>
 }
 
-function Shape({ o, b, z, active }: { o: Item; b: Building; z: number; active: boolean }) {
-  const w = o.w || 0.6,
-    h = o.h || 0.6,
-    k = o.kind,
-    def = b.types[k]
-  const ink = active ? '#315bfd' : '#60758c'
-  const color = /^#[0-9a-f]{6}$/i.test(def?.color || '') ? def.color : '#5374bf'
-  const points = outline(o)
-    .map((p) => p.x + ',' + p.y)
-    .join(' ')
-  const Icon = symbol(b, k)
-  const size = Math.min(w, h) * 0.74
-  const t = 1 / z
-  return (
-    <g data-item={o.id} stroke={ink} strokeWidth={active ? 2 * t : t}>
-      <title>
-        {label(b, k)} {o.name}
-      </title>
-      {k === 'wall' ? (
-        <>
-          <polyline points={points} fill="none" strokeWidth={Math.max(0.14, 3 * t)} />
-          <polyline points={points} fill="none" stroke="transparent" strokeWidth={10 * t} />
-        </>
-      ) : structural(o) || o.polygon?.length ? (
-        <>
-          <polygon points={points} fill={active ? '#e7efff' : k === 'corridor' ? '#edf1f7' : '#fff'} />
-          <text
-            transform={`rotate(${b.bearing} ${o.x} ${o.y})`}
-            x={o.x}
-            y={o.y}
-            fontSize={Math.min(0.6, 15 * t)}
-            stroke="none"
-            fill="#435676"
-          >
-            {o.name}
-          </text>
-        </>
-      ) : (
-        <g transform={`translate(${o.x} ${o.y}) rotate(${o.angle || 0})`}>
-          {k === 'seat' ? (
-            <>
-              <rect
-                x={o.props?.side === 'right' ? w * 0.34 : -w * 0.54}
-                y={-h * 0.36}
-                width={w * 0.2}
-                height={h * 0.72}
-                rx=".07"
-                fill="#24478e"
-                stroke="none"
-              />
-              <ellipse rx={w * 0.44} ry={h * 0.46} fill={active ? '#1737ab' : '#4770cc'} stroke="white" />
-              <text
-                transform={`rotate(${b.bearing - (o.angle || 0)})`}
-                fill="#fff"
-                stroke="none"
-                fontSize={Math.min(w, h) * 0.47}
-              >
-                {o.name || '?'}
-              </text>
-            </>
-          ) : k === 'chair' ? (
-            <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={w * 0.38} fill="#b9c9d6" />
-          ) : k === 'desk' || k === 'door' ? (
-            <>
-              <rect
-                x={-w / 2}
-                y={-h / 2}
-                width={w}
-                height={h}
-                rx=".08"
-                fill={k === 'door' ? '#b8f1dc' : '#ffe6c0'}
-              />
-              {k === 'door' && (
-                <path
-                  d={`M${-w / 2} 0v${-w}a${w} ${w} 0 0 1 ${w} ${w}`}
-                  fill="none"
-                  strokeDasharray=".09 .05"
-                />
-              )}
-            </>
-          ) : (
-            <>
-              <rect x={-w / 2} y={-h / 2} width={w} height={h} rx=".08" fill={color} />
-              <Icon
-                transform={`rotate(${b.bearing - (o.angle || 0)})`}
-                x={-size / 2}
-                y={-size / 2}
-                width={size}
-                height={size}
-                stroke="white"
-                strokeWidth={2}
-              />
-            </>
-          )}
-          {active && (
-            <rect
-              x={-w / 2 - 3 * t}
-              y={-h / 2 - 3 * t}
-              width={w + 6 * t}
-              height={h + 6 * t}
-              rx={3 * t}
-              fill="none"
-              stroke="#315bfd"
-            />
-          )}
-        </g>
-      )}
-    </g>
-  )
-}
+const FURNITURE = ['desk', 'seat', 'chair', 'door']
+const path = (points: Point[], closed = true) =>
+  'M' + points.map((p) => `${p.x} ${p.y}`).join('L') + (closed ? 'Z' : '')
 
-function constrain(p: Point, others: Item[], zoom: number) {
-  const guides: Partial<Point> = {}
-  const point = { ...p }
-  for (const key of ['x', 'y'] as const) {
-    let best = Math.min(6 / zoom, 0.25)
-    for (const o of others) {
-      const diff = Math.abs(p[key] - o[key])
-      if (diff < best) {
-        guides[key] = o[key]
-        best = diff
-      }
-    }
-    point[key] = guides[key] ?? Math.round(p[key] * 10) / 10
-  }
-  return { guides, point }
-}
+/** Until the canvas is laid out its size is a guess, and no camera may be kept for it. */
+const UNMEASURED = { width: 900, height: 700 }
 
-const layer = (o: Item) =>
-  ['corridor', 'room', 'wall', 'door', 'desk'].indexOf(o.kind) < 0
-    ? 5
-    : ['corridor', 'room', 'wall', 'door', 'desk'].indexOf(o.kind)
-const clamp = (zoom: number) => Math.max(0.25, Math.min(600, zoom))
-export default function Canvas({
-  b,
-  overlay,
-  ids,
+/** The plan under the editor's hands: the same drawing as on the student's map, with handles over it. */
+export function Canvas({
+  building,
+  compare,
   level,
   tool,
-  snap,
-  graph,
-  path,
-  select,
-  place,
-  save,
+  selection,
+  isSnapping,
   focus,
-  center,
+  passage,
+  points: picked,
+  route,
+  select,
+  apply,
+  pickPassage,
+  pickPoints,
+  addNode,
+  numbered,
+  done,
+  view: api,
 }: Props) {
-  const ref = useRef<SVGSVGElement>(null)
-  const [size, resize] = useState({ w: 800, h: 600 })
-  const [camera, set] = useState({ ...zero, z: 24 })
-  const [drag, dragTo] = useState<Gesture>()
-  const { w, h } = size,
-    z = camera.z
-  const scene = drag?.draft || b
-  const floor = useMemo(
-    () => scene.objects.filter((o) => o.level === level).sort((a, b) => layer(a) - layer(b)),
-    [scene.objects, level]
+  const svg = useRef<SVGSVGElement>(null)
+  const [size, setSize] = useState(UNMEASURED)
+  const bearing = building.bearing
+  const objects = useMemo(() => building.objects.filter((o) => o.level === level), [building.objects, level])
+  const byId = useMemo(() => new Map(objects.map((o) => [o.id, o])), [objects])
+  const geo = useMemo(() => floorGeometry(objects, bearing), [objects, bearing])
+  const other = useMemo(
+    () =>
+      compare &&
+      floorGeometry(
+        compare.objects.filter((o) => o.level === level),
+        bearing
+      ),
+    [compare, level, bearing]
   )
-  const selectedIds = useMemo(() => new Set(ids), [ids])
-  const visible = useMemo(() => {
-    const within = inView(camera, (Math.hypot(w, h) + 60) / z, (Math.hypot(w, h) + 60) / z)
-    const walls: Item[] = [],
-      shapes: Item[] = []
-    for (const o of floor) {
-      if (!within(o)) continue
-      if (o.kind === 'wall' && !selectedIds.has(o.id)) walls.push(o)
-      else shapes.push(o)
-    }
-    const areas = shapes.filter((o) => layer(o) < 2)
-    const items = shapes.filter((o) => layer(o) >= 2)
-    return { walls, areas, items, path: wallPath(walls) }
-  }, [floor, camera, selectedIds, w, h, z])
-  const world = (p: Point) => ({ x: camera.x + (p.x - w / 2) / z, y: camera.y + (p.y - h / 2) / z })
-  const pixel = (e: { clientX: number; clientY: number }) => {
-    const r = ref.current!.getBoundingClientRect()
-    return plus(
-      { x: w / 2, y: h / 2 },
-      orient({ x: e.clientX - r.left - w / 2, y: e.clientY - r.top - h / 2 }, b.bearing)
-    )
-  }
-  function fit(selection = false) {
-    const points = floor.filter((o) => !selection || ids.includes(o.id)).flatMap(outline)
-    const box = bounds(points.map((p) => orient(p, -b.bearing)))
-    const r = ref.current!.getBoundingClientRect()
-    set({
-      ...orient(box, b.bearing),
-      z: clamp(Math.min((r.width - 72) / Math.max(3, box.w), (r.height - 90) / Math.max(3, box.h))),
-    })
-  }
-  useLayoutEffect(() => {
-    const svg = ref.current!
-    const observer = new ResizeObserver(() => resize({ w: svg.clientWidth, h: svg.clientHeight }))
-    observer.observe(svg)
-    fit()
-    return () => observer.disconnect()
-  }, [b.id, level])
-  useLayoutEffect(() => {
-    if (focus) set((c) => ({ x: focus.x, y: focus.y, z: Math.max(c.z, 52) }))
-  }, [focus])
-  useLayoutEffect(() => {
-    center.current = { x: camera.x, y: camera.y }
-    const svg = ref.current!
-    function wheel(e: WheelEvent) {
-      e.preventDefault()
-      const a = world(pixel(e)),
-        next = clamp(z * Math.exp(-e.deltaY * 0.0025))
-      set({ x: a.x + ((camera.x - a.x) * z) / next, y: a.y + ((camera.y - a.y) * z) / next, z: next })
-    }
-    svg.addEventListener('wheel', wheel, { passive: false })
-    return () => svg.removeEventListener('wheel', wheel)
-  }, [camera, size])
+  const rooms = useMemo(() => objects.filter((o) => o.kind === 'room' || o.kind === 'corridor'), [objects])
+  // Flat ends of imported walls are not something to aim at.
+  const walls = useMemo(
+    () =>
+      objects.filter((o) => {
+        if (o.kind !== 'wall' || (o.polygon?.length ?? 0) < 2) return false
+        const [a, b] = [o.polygon![0], o.polygon!.at(-1)!]
+        return Math.hypot(a.x - b.x, a.y - b.y) > 0.25
+      }),
+    [objects]
+  )
+  const nodes = useMemo(
+    () => (tool.id === 'paths' ? building.nodes.filter((n) => n.level === level) : []),
+    [tool.id, building.nodes, level]
+  )
+  const passages = useMemo(() => {
+    const known = new Map(nodes.map((n) => [n.id, n]))
+    const seen = new Map<string, { e: Edge; a: RouteNode; b: RouteNode; key: string; isClosed: boolean }>()
+    if (known.size)
+      for (const e of building.edges) {
+        const a = known.get(e.from),
+          b = known.get(e.to),
+          key = edgeKey(e)
+        if (!a || !b) continue
+        const had = seen.get(key)
+        if (had) had.isClosed ||= isClosed(e)
+        else seen.set(key, { e, a, b, key, isClosed: isClosed(e) })
+      }
+    return [...seen.values()]
+  }, [nodes, building.edges])
 
-  function down(e: PointerEvent<SVGSVGElement>) {
-    e.preventDefault()
-    e.currentTarget.setPointerCapture(e.pointerId)
-    const px = pixel(e),
-      start = world(px)
-    const gesture: Gesture = { kind: 'pan', pixel: px, start, center: camera, ids }
-    const el = (e.target as Element).closest<SVGElement>('[data-item]')
-    const id = (e.target as Element).hasAttribute('data-walls')
-      ? pickWall(visible.walls, start)?.id
-      : el?.dataset.item
-    if (e.button === 0 && tool !== 'pan') {
-      if (tool) gesture.kind = 'place'
-      else if (id && (!graph || el?.dataset.node)) {
-        const selected =
-          e.shiftKey && !graph
-            ? ids.includes(id)
-              ? ids.filter((i) => i !== id)
-              : [...ids, id]
-            : ids.includes(id)
-              ? ids
-              : [id]
-        gesture.ids = selected
-        gesture.kind = graph ? 'node' : el?.dataset.vertex !== undefined ? 'vertex' : 'move'
-        gesture.vertex = Number(el?.dataset.vertex)
-        select(selected)
-      } else {
-        gesture.kind = e.shiftKey ? 'box' : 'pan'
-        if (!e.shiftKey) select([])
+  const view = { x: size.width / 2, y: size.height / 2, ...size }
+  const boxOf = (list: MapObject[]) =>
+    bounds(list.flatMap((o) => o.polygon ?? corners(o)).map((p) => orient(p, -bearing)))
+  function fit(o?: MapObject | Target): Camera {
+    if (!o) return cameraFor(geo.extent, view, 'overview')
+    if (!('kind' in o)) return cameraFor({ ...orient(o, -bearing), w: 8, h: 8 }, view, 'room')
+    const box = boxOf([o.polygon ? o : (byId.get(o.room ?? '') ?? o)])
+    // A floor that is hardly larger than the room is shown whole.
+    if (geo.extent.w < box.w + 8 && geo.extent.h < box.h + 8) return cameraFor(geo.extent, view, 'overview')
+    return cameraFor({ ...box, w: box.w + 3, h: box.h + 3 }, view, 'room')
+  }
+  const [camera, setCamera] = useState<Camera | null>(null)
+  const cam = camera ?? fit(focus?.at)
+  const latest = useRef({ cam, view })
+  useLayoutEffect(() => {
+    latest.current = { cam, view }
+  })
+  const [seen, setSeen] = useState(focus?.key)
+  if (focus && focus.key !== seen) {
+    setSeen(focus.key)
+    setCamera(fit(focus.at))
+  }
+  const [floorSeen, setFloor] = useState(level)
+  if (floorSeen !== level) {
+    setFloor(level)
+    // Another floor keeps the place on the screen unless something on it was asked for.
+    if (size !== UNMEASURED && (!focus || focus.at.level !== level)) setCamera(cam)
+  }
+  useLayoutEffect(() => {
+    const el = svg.current!
+    const measure = () => setSize({ width: el.clientWidth, height: el.clientHeight })
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    measure()
+    return () => observer.disconnect()
+  }, [])
+
+  const [live, setLive] = useState<Map<string, MapObject>>(new Map())
+  const [liveNodes, setLiveNodes] = useState<Map<string, RouteNode>>(new Map())
+  const [guides, setGuides] = useState<Guide[]>([])
+  const [ghost, setGhost] = useState<MapObject[]>([])
+  const [points, setPoints] = useState<Point[]>([])
+  const [cursor, setCursor] = useState<Point>()
+  const [frame, setFrame] = useState<[Point, Point]>()
+  const [angle, setAngle] = useState(0)
+  const [hover, setHover] = useState<string>()
+  const drag = useRef<Drag | null>(null)
+  const start = useRef<{ p: Point; id?: string; node?: string; shift: boolean } | null>(null)
+  const last = useRef<Point>({ x: 0, y: 0 })
+  /** The plan while something is being dragged. */
+  const pending = useRef<Building>(null)
+  const shift = useRef<Point>(zero)
+
+  const toolKey = tool.id + (tool.id === 'place' ? tool.stamp.id : tool.id === 'room' ? tool.kind : '')
+  const [toolSeen, setToolSeen] = useState(toolKey)
+  if (toolSeen !== toolKey) {
+    setToolSeen(toolKey)
+    setPoints([])
+    setGhost([])
+    setGuides([])
+    setAngle(0)
+  }
+
+  const project = (p: Point) => projects(cam, orient(p, -bearing), view)
+  const local = (e: { clientX: number; clientY: number }) => {
+    const r = svg.current!.getBoundingClientRect()
+    return { x: e.clientX - r.x, y: e.clientY - r.y }
+  }
+  const world = (p: Point) => {
+    const { cam, view } = latest.current
+    return orient({ x: cam.x + (p.x - view.x) / cam.scale, y: cam.y + (p.y - view.y) / cam.scale }, bearing)
+  }
+  const reach = 9 / cam.scale
+
+  function zoomAt(factor: number, p: Point) {
+    const { cam, view } = latest.current
+    const scale = clamp(cam.scale * factor, 1, 400)
+    const k = 1 / cam.scale - 1 / scale
+    const next = { x: cam.x + (p.x - view.x) * k, y: cam.y + (p.y - view.y) * k, scale }
+    latest.current.cam = next
+    setCamera(next)
+  }
+  useImperativeHandle(api, () => ({
+    zoom: (factor) => zoomAt(factor, { x: latest.current.view.x, y: latest.current.view.y }),
+    fit: (list) => {
+      if (!list?.length) return setCamera(cameraFor(geo.extent, latest.current.view, 'overview'))
+      const box = boxOf(list)
+      setCamera(cameraFor({ ...box, w: box.w + 1.5, h: box.h + 1.5 }, latest.current.view, 'point'))
+    },
+    centre: () => world({ x: latest.current.view.x, y: latest.current.view.y }),
+  }))
+  useEffect(() => {
+    const el = svg.current!
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault()
+      zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.06 : 0.0027)), local(e))
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  })
+
+  /** A desk leads: its seats are picked one by one only when the desk is picked already. */
+  function leader(o: MapObject) {
+    const id = deskOf(o)
+    const desk = id ? byId.get(id) : undefined
+    if (desk?.kind !== 'desk') return o
+    const first = selection.length === 1 ? byId.get(selection[0]) : undefined
+    return first && (first === desk || deskOf(first) === desk.id) ? o : desk
+  }
+  const chosen = selection.flatMap((id) => live.get(id) ?? byId.get(id) ?? [])
+  const single = chosen.length === 1 ? chosen[0] : undefined
+
+  function nearestLine(p: Point, limit: number) {
+    let best: { wall: MapObject; hit: ReturnType<typeof onSegment> } | undefined
+    for (const wall of walls)
+      for (let i = 1; i < wall.polygon!.length; i++) {
+        const hit = onSegment(p, wall.polygon![i - 1], wall.polygon![i])
+        if (hit.distance < limit && (!best || hit.distance < best.hit.distance)) best = { wall, hit }
+      }
+    return best
+  }
+  /** Corners of rooms and walls, then the walls themselves, then right angles to the last point. */
+  function catchPoint(p: Point, isFree = !isSnapping): Point {
+    let best: Point | undefined
+    let near = reach * 1.2
+    const candidates = isFree
+      ? points.slice(0, 1)
+      : [
+          ...points.slice(0, 1),
+          ...walls.flatMap((w) => [w.polygon![0], w.polygon!.at(-1)!]),
+          ...rooms.flatMap((r) => r.polygon ?? []),
+        ]
+    for (const q of candidates) {
+      const d = Math.hypot(q.x - p.x, q.y - p.y)
+      if (d < near) {
+        near = d
+        best = q
       }
     }
-    dragTo(gesture)
+    if (best) return { x: best.x, y: best.y }
+    if (isFree) return p
+    const line = nearestLine(p, reach)
+    if (line) return { x: line.hit.x, y: line.hit.y }
+    const from = points.at(-1)
+    if (!from) return p
+    const base = roomAngle(roomAt(rooms, from) ?? rooms[0])
+    const q = orient({ x: p.x - from.x, y: p.y - from.y }, -base)
+    const far = Math.hypot(q.x, q.y)
+    const at = Math.round(Math.atan2(q.y, q.x) / (Math.PI / 4)) * (Math.PI / 4)
+    const straight = { x: Math.cos(at) * far, y: Math.sin(at) * far }
+    if (Math.hypot(straight.x - q.x, straight.y - q.y) > reach * 1.5) return p
+    const d = orient(straight, base)
+    return { x: from.x + d.x, y: from.y + d.y }
+  }
+  const neighbours = (room: MapObject | undefined, own: string[]) =>
+    objects.filter((o) => o.kind === 'desk' && o.room === room?.id && !own.includes(o.id))
+
+  /** What a click would put under the pointer. */
+  function preview(p: Point, turn = angle): MapObject[] {
+    const at = world(p)
+    if (tool.id === 'place') {
+      const t = tool.stamp
+      const room = roomAt(rooms, at)
+      let base = roomAngle(room) + turn
+      if (t.isWallside && room?.polygon) {
+        const [a, b] = edgesOf(room.polygon).reduce((x, y) =>
+          onSegment(at, ...y).distance < onSegment(at, ...x).distance ? y : x
+        )
+        const hit = onSegment(at, a, b)
+        if (hit.distance < 1.6) base = direction(at, hit) + turn
+      }
+      let items = build(building, t, { ...at, angle: base, level })
+      const [body] = items
+      let lines: Guide[] = []
+      if (isSnapping && FURNITURE.includes(body.kind) && !body.anchor) {
+        const s = snap(body, room, neighbours(room, []), t.isWallside ? 0.6 : reach)
+        items = shifted(items, { x: s.x - body.x, y: s.y - body.y })
+        lines = s.guides
+      } else if (body.kind === 'seat' && body.anchor)
+        items = [{ ...body, angle: byId.get(body.anchor.id)?.angle }]
+      items = settle(building.objects, items)
+      setGhost(items)
+      setGuides(lines)
+      return items
+    }
+    if (tool.id === 'door') {
+      const [door] = build(
+        building,
+        { id: 'door', name: '', kind: 'door', w: 0, h: 0 },
+        { ...at, angle: 0, level }
+      )
+      const near = door.anchor && Math.hypot(door.x - at.x, door.y - at.y) < 40 / cam.scale
+      const items = near ? [{ ...door, room: roomAt(rooms, at)?.id }] : []
+      setGhost(items)
+      return items
+    }
+    if (tool.id === 'wall' || tool.id === 'room') setCursor(catchPoint(at))
+    return []
+  }
+
+  function finish(closed: boolean) {
+    const ps = points
+    setPoints([])
+    if (closed ? ps.length < 3 : ps.length < 2) return done(false)
+    let items = closed ? roomOf(ps, level) : wallsAlong(ps, level)
+    if (tool.id === 'room' && tool.kind === 'corridor')
+      items = [{ ...items[0], kind: 'corridor', props: undefined }]
+    apply(applyEdits(building, items), closed ? [items[0].id] : items.map((o) => o.id))
+    done(false)
+  }
+
+  function down(e: PointerEvent<SVGSVGElement>) {
+    if (e.button > 1) return
+    svg.current!.focus({ preventScroll: true })
+    const p = local(e)
+    last.current = p
+    pending.current = null
+    const target = e.target as Element
+    const id = target.closest('[data-id]')?.getAttribute('data-id') ?? undefined
+    const point = target.closest('[data-node]')?.getAttribute('data-node') ?? undefined
+    const handle = target.closest('[data-handle]')?.getAttribute('data-handle')
+    start.current = { p, id, node: point, shift: e.shiftKey }
+    svg.current!.setPointerCapture(e.pointerId)
+    drag.current = { kind: 'pan' }
+    // The middle button moves the plan whatever the tool is.
+    if (e.button === 1) return
+    if (tool.id === 'paths' && e.shiftKey) drag.current = { kind: 'frame', from: world(p) }
+    else if (tool.id === 'paths' && point) {
+      const ids = picked.includes(point) ? picked : [point]
+      drag.current = { kind: 'node', from: world(p), nodes: nodes.filter((n) => ids.includes(n.id)) }
+    }
+    if (tool.id !== 'select') return
+    if (handle && single) {
+      if (handle === 'turn') drag.current = { kind: 'turn', item: single }
+      else if (handle === 'move') drag.current = { kind: 'move', from: world(p), items: [single] }
+      else if (handle.startsWith('corner'))
+        drag.current = { kind: 'corner', corner: single.polygon![Number(handle.slice(6))] }
+      else {
+        const [x, y] = handle.split(',').map(Number)
+        drag.current = { kind: 'size', item: single, x, y }
+      }
+      return
+    }
+    const o = id ? byId.get(id) : undefined
+    if (o && isItem(o)) {
+      const top = leader(o)
+      // A seat does not slide off its desk: the desk moves with it.
+      const own = selection.includes(top.id) || selection.includes(o.id)
+      const items = (own ? chosen : [top]).map((c) => byId.get(deskOf(c) ?? '') ?? c)
+      if (!e.shiftKey) drag.current = { kind: 'move', from: world(p), items, isCopy: e.altKey }
+    } else if (e.shiftKey) drag.current = { kind: 'frame', from: world(p) }
+  }
+
+  function carry(next: Building) {
+    pending.current = next
+    setLive(new Map(changedOf(building.objects, next.objects).map((o) => [o.id, o])))
   }
 
   function move(e: PointerEvent<SVGSVGElement>) {
-    if (!drag) return
-    const px = pixel(e),
-      p = world(px)
-    if (drag.kind === 'pan') {
-      set({ x: drag.center.x - (px.x - drag.pixel.x) / z, y: drag.center.y - (px.y - drag.pixel.y) / z, z })
+    const p = local(e)
+    if (!start.current || !drag.current) {
+      preview(p)
+      const id = (e.target as Element).closest('[data-id]')?.getAttribute('data-id') ?? undefined
+      if (id !== hover) setHover(id)
       return
     }
-    if (drag.kind === 'box') {
-      dragTo({ ...drag, current: p })
-      return
-    }
-    if (distance(px, drag.pixel) < 2 && !drag.draft) return
-    const moving = new Set(drag.ids)
-    const item = b.objects.find((o) => moving.has(o.id))
-    const offset = drag.kind === 'move' && item ? minus(item, drag.start) : zero
-    const goal = plus(p, offset)
-    const { point, guides } =
-      snap && !e.altKey
-        ? constrain(
-            goal,
-            b.objects.filter((o) => o.level === level && !moving.has(o.id)),
-            z
-          )
-        : { point: goal, guides: {} }
-    let draft: Building | undefined
-    if (drag.kind === 'node')
-      draft = { ...b, nodes: b.nodes.map((n) => (drag.ids.includes(n.id) ? { ...n, ...point } : n)) }
-    if (drag.kind === 'move' && item)
-      draft = { ...b, objects: transform(b.objects, drag.ids, minus(point, item)) }
-    if (drag.kind === 'vertex' && item) {
-      const polygon = outline(item).map((v, i) => (i === drag.vertex ? point : v))
-      draft = { ...b, objects: update(b.objects, [{ ...item, polygon }]) }
-    }
-    dragTo({ ...drag, guides, draft })
-  }
-  function up(e: PointerEvent<SVGSVGElement>) {
-    if (!drag) return
-    const p = world(pixel(e))
-    if (drag.kind === 'place') place(snap && !e.altKey ? constrain(p, floor, z).point : p)
-    if (drag.kind === 'box') {
-      const box = bounds([drag.start, p])
-      select(
-        (graph ? b.nodes : floor.filter((o) => !structural(o)))
-          .filter(
-            (o) =>
-              o.level === level && o.x >= box.left && o.x <= box.right && o.y >= box.top && o.y <= box.bottom
-          )
-          .map((o) => o.id)
+    if (last.current === start.current.p && Math.hypot(p.x - last.current.x, p.y - last.current.y) < 4) return
+    const d = drag.current
+    const at = world(p)
+    const isFree = !isSnapping || e.metaKey || e.ctrlKey
+    if (d.kind === 'pan') {
+      const { cam } = latest.current
+      const next = {
+        ...cam,
+        x: cam.x - (p.x - last.current.x) / cam.scale,
+        y: cam.y - (p.y - last.current.y) / cam.scale,
+      }
+      latest.current.cam = next
+      setCamera(next)
+    } else if (d.kind === 'move') {
+      const [lead] = d.items
+      const ids = movers(building.objects, d.items)
+      let to: Point & { guides: Guide[] } = {
+        x: lead.x + at.x - d.from.x,
+        y: lead.y + at.y - d.from.y,
+        guides: [],
+      }
+      if (lead.kind === 'door' && d.items.length === 1 && !d.isCopy) {
+        const door = wallFor(building.objects, { ...lead, x: to.x, y: to.y })
+        if (door) carry(applyEdits(building, [door]))
+      } else {
+        const room = roomAt(rooms, to)
+        if (!isFree && (lead.kind === 'desk' || lead.kind === 'chair'))
+          to = snap({ ...lead, x: to.x, y: to.y }, room, neighbours(room, ids), reach)
+        shift.current = { x: to.x - lead.x, y: to.y - lead.y }
+        carry({ ...building, objects: transform(building.objects, ids, shift.current) })
+      }
+      setGuides(to.guides)
+    } else if (d.kind === 'turn') {
+      const o = d.item
+      let to = direction(o, at) + 90
+      const base = roomAngle(byId.get(o.room ?? ''))
+      const step = Math.round((to - base) / 15) * 15 + base
+      if (!isFree && Math.abs(step - to) < 6) to = step
+      carry({ ...building, objects: transform(building.objects, [o.id], zero, to - (o.angle ?? 0)) })
+    } else if (d.kind === 'size') {
+      const o = d.item
+      const q = toLocal(o, at)
+      const grow = (axis: 'x' | 'y', sign: number, was: number) =>
+        sign ? clamp(Math.round((sign * q[axis] + was / 2) * 20) / 20, 0.2, 20) : was
+      const w = grow('x', d.x, o.w!),
+        h = grow('y', d.y, o.h!)
+      const centre = toWorld(o, { x: (d.x * (w - o.w!)) / 2, y: (d.y * (h - o.h!)) / 2 })
+      carry(resized(building, o, { ...centre, w, h }))
+    } else if (d.kind === 'corner')
+      carry(applyEdits(building, dragCorner(objects, d.corner, catchPoint(at, isFree))))
+    else if (d.kind === 'node')
+      setLiveNodes(
+        new Map(d.nodes.map((n) => [n.id, { ...n, x: n.x + at.x - d.from.x, y: n.y + at.y - d.from.y }]))
       )
-    }
-    if (drag.draft) save(drag.draft)
-    dragTo(undefined)
+    else setFrame([d.from, at])
+    last.current = p
   }
-  const box = drag?.current && bounds([drag.start, drag.current])
-  const grid = z < 12 ? 5 : 1
-  const nodes = useMemo(() => new Map(scene.nodes.map((n) => [n.id, n])), [scene.nodes])
-  const scale = z < 15 ? 10 : z < 35 ? 5 : z < 170 ? 1 : 0.25
+
+  function up(e: PointerEvent<SVGSVGElement>) {
+    const from = start.current,
+      d = drag.current
+    if (!from || !d) return
+    start.current = null
+    drag.current = null
+    setGuides([])
+    const isClick = last.current === from.p
+    if (frame) {
+      const [a, b] = frame.map((p) => orient(p, -bearing))
+      const isInside = (o: Point) => {
+        const p = orient(o, -bearing)
+        return (
+          p.x > Math.min(a.x, b.x) &&
+          p.x < Math.max(a.x, b.x) &&
+          p.y > Math.min(a.y, b.y) &&
+          p.y < Math.max(a.y, b.y)
+        )
+      }
+      setFrame(undefined)
+      if (tool.id === 'paths') pickPoints(nodes.filter(isInside).map((n) => n.id))
+      else
+        select(objects.filter((o) => isItem(o) && !byId.has(deskOf(o) ?? '') && isInside(o)).map((o) => o.id))
+      return
+    }
+    if (liveNodes.size) {
+      setLiveNodes(new Map())
+      apply({ ...building, nodes: building.nodes.map((n) => liveNodes.get(n.id) ?? n) })
+      return
+    }
+    const next = pending.current
+    if (next) {
+      pending.current = null
+      setLive(new Map())
+      if (d.kind === 'move' && d.isCopy) {
+        const family = familyOf(building.objects, movers(building.objects, d.items))
+        const copies = copyGroup(family, level, shift.current, building.objects)
+        const ids = d.items.map((o) => copies[family.indexOf(o)].id)
+        apply({ ...building, objects: building.objects.concat(copies) }, ids)
+      } else apply(next, d.kind === 'move' ? d.items.map((o) => o.id) : undefined)
+      return
+    }
+    if (!isClick || e.button === 1) return
+    const at = world(from.p)
+    if (tool.id === 'pan') return
+    if (tool.id === 'place' || tool.id === 'door') {
+      const items = preview(from.p)
+      if (!items.length) return
+      const own = new Set(items.map((o) => o.id))
+      apply(
+        applyEdits(building, items),
+        items.filter((o) => !o.anchor || !own.has(o.anchor.id)).map((o) => o.id)
+      )
+      setGhost([])
+      done(e.shiftKey)
+      return
+    }
+    if (tool.id === 'wall' || tool.id === 'room') {
+      const p = catchPoint(at)
+      const [first] = points
+      if (tool.id === 'room' && points.length > 2 && Math.hypot(p.x - first.x, p.y - first.y) < reach)
+        return finish(true)
+      const end = points.at(-1)
+      if (end && Math.hypot(p.x - end.x, p.y - end.y) < 0.05) return finish(tool.id === 'room')
+      setPoints([...points, p])
+      return
+    }
+    if (tool.id === 'paths') {
+      if (from.node) {
+        const id = from.node
+        if (!from.shift) return pickPoints([id])
+        return pickPoints(picked.includes(id) ? picked.filter((v) => v !== id) : [...picked, id])
+      }
+      let best: (typeof passages)[number] | undefined
+      let near = 10 / cam.scale
+      for (const v of passages) {
+        const hit = onSegment(at, v.a, v.b)
+        if (hit.distance < near) {
+          near = hit.distance
+          best = v
+        }
+      }
+      if (tool.isAdding) addNode(best ? onSegment(at, best.a, best.b) : at)
+      else if (best) pickPassage(best.e)
+      return
+    }
+    const o = from.id ? byId.get(from.id) : undefined
+    if (tool.id === 'number') {
+      if (o?.kind === 'seat') numbered(o)
+      return
+    }
+    if (o && isItem(o)) {
+      const top = leader(o)
+      if (from.shift)
+        select(selection.includes(top.id) ? selection.filter((id) => id !== top.id) : [...selection, top.id])
+      else select([top.id])
+      return
+    }
+    const wall = nearestLine(at, 5 / cam.scale)
+    if (wall) return select([wall.wall.id])
+    const room = roomAt(rooms, at)
+    select(room && selection[0] !== room.id ? [room.id] : [])
+  }
+
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (e.defaultPrevented || (e.target as Element).closest?.('input,textarea,[role=dialog],[role=menu]'))
+        return
+      if (e.key === 'Enter' && points.length) {
+        e.preventDefault()
+        finish(tool.id === 'room')
+      } else if (e.key === 'Escape' && points.length) {
+        e.preventDefault()
+        setPoints([])
+      } else if ((e.key === 'Backspace' || e.key === 'Delete') && points.length) {
+        e.preventDefault()
+        setPoints(points.slice(0, -1))
+      } else if (e.code === 'KeyR' && !e.metaKey && !e.ctrlKey && tool.id === 'place') {
+        e.preventDefault()
+        setAngle((v) => (v + 90) % 360)
+        if (ghost[0]) setGhost(turned(ghost, 90, ghost[0]))
+      }
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  })
+
+  const isCopying = drag.current?.kind === 'move' && drag.current.isCopy
+  // The originals stay under a copy that is being dragged out, so it needs keys of its own.
+  const moving = isCopying
+    ? [...live.values()].map((o) => ({ ...o, id: o.id + ':copy' }))
+    : [...live.values()]
+  const furniture = [
+    ...geo.furniture.filter((o) => !live.has(o.id) || isCopying),
+    ...[...moving, ...ghost].filter((o) => FURNITURE.includes(o.kind)),
+  ].sort((a, b) => Number(a.kind === 'seat') - Number(b.kind === 'seat'))
+  const flying = [...moving, ...ghost].filter((o) => !FURNITURE.includes(o.kind) && isItem(o))
+  const labels = labelsFor(geo, cam, size, view).filter((l) => !live.has(l.o.id))
+  const labelled = new Set(labels.map((l) => l.o.id))
+  // Whatever has no room for its landmark can still be found and picked.
+  const unseen =
+    cam.scale > 4 && tool.id !== 'paths'
+      ? objects.filter(
+          (o) => isItem(o) && !FURNITURE.includes(o.kind) && !labelled.has(o.id) && !live.has(o.id)
+        )
+      : []
+  const pointsNow = cursor && points.length ? [...points, cursor] : points
+  const [from, to] = [pointsNow.at(-2), pointsNow.at(-1)]
+  const measure = from && to ? Math.hypot(to.x - from.x, to.y - from.y) : 0
+  const outline = (o: MapObject) => (o.polygon ?? corners(o)).map(project)
+  const isSelecting = tool.id === 'select'
+  const sizeable =
+    isSelecting && single && ['desk', 'chair'].includes(single.kind) && single.w && single.h
+      ? single
+      : undefined
+  const turnable = sizeable
+  const lifted = turnable && project(toWorld(turnable, { x: 0, y: -turnable.h! / 2 - 24 / cam.scale }))
+  const shaped = isSelecting && single && structural(single) && single.polygon ? single : undefined
+  const isSizing = drag.current?.kind === 'size' && sizeable
+  const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200].filter((n) => n * cam.scale <= 76).at(-1) ?? 0.1
+
   return (
-    <div className="ed-stage">
+    <section
+      className={
+        'plan-surface editor-plan is-' + tool.id + (tool.id === 'paths' && tool.isAdding ? ' is-adding' : '')
+      }
+      aria-label="План этажа"
+    >
       <svg
-        ref={ref}
-        className="ed-map"
-        style={{ cursor: tool === 'pan' ? 'grab' : tool ? 'crosshair' : drag ? 'grabbing' : 'default' }}
+        ref={svg}
+        className="v-map"
+        role="application"
+        aria-label="План этажа"
+        tabIndex={0}
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
-        onPointerCancel={() => dragTo(undefined)}
-        onContextMenu={(e) => e.preventDefault()}
+        onPointerCancel={() => {
+          start.current = null
+          drag.current = null
+          pending.current = null
+          setLive(new Map())
+          setLiveNodes(new Map())
+          setFrame(undefined)
+        }}
+        onPointerLeave={() => {
+          setHover(undefined)
+          if (!start.current) setGhost([])
+        }}
+        onDoubleClick={() => {
+          if (points.length) finish(tool.id === 'room')
+        }}
       >
-        <defs>
-          <pattern id="ed-grid" patternUnits="userSpaceOnUse" width={grid} height={grid}>
-            <path d={`M0 ${grid}V0H${grid}`} stroke="#cdd7e3" strokeWidth={1.4 / z} fill="none" />
-          </pattern>
-        </defs>
         <g
-          transform={`translate(${w / 2} ${h / 2}) scale(${z}) rotate(${-b.bearing}) translate(${-camera.x} ${-camera.y})`}
-          textAnchor="middle"
-          dominantBaseline="central"
+          transform={`translate(${view.x} ${view.y}) scale(${cam.scale}) translate(${-cam.x} ${-cam.y}) rotate(${-bearing})`}
         >
-          <rect
-            x={camera.x - Math.hypot(w, h) / z}
-            y={camera.y - Math.hypot(w, h) / z}
-            width={(2 * Math.hypot(w, h)) / z}
-            height={(2 * Math.hypot(w, h)) / z}
-            fill="url(#ed-grid)"
-          />
-          <g opacity={graph ? 0.55 : 1}>
-            {visible.areas.map((o) => (
-              <Shape key={o.id} o={o} b={b} z={z} active={selectedIds.has(o.id)} />
-            ))}
-            {visible.path && (
-              <g fill="none">
-                <path d={visible.path} stroke="#60758c" strokeWidth={Math.max(0.14, 1.5 / z)} />
-                <path
-                  data-walls=""
-                  d={visible.path}
-                  stroke="transparent"
-                  strokeWidth={Math.max(0.14, 8 / z)}
-                />
-              </g>
-            )}
-            {visible.items.map((o) => (
-              <Shape key={o.id} o={o} b={b} z={z} active={selectedIds.has(o.id)} />
-            ))}
+          <Areas items={geo.areas} />
+          <WallTops d={geo.walls} scale={cam.scale} />
+          <g className={tool.id === 'paths' ? 'editor-quiet' : undefined}>
+            <Furnishings items={furniture} scale={cam.scale} selected={undefined} />
           </g>
-          {overlay && (
-            <g
-              opacity=".44"
-              pointerEvents="none"
-              stroke="#dd6a2a"
-              strokeDasharray={4 / z}
-              strokeWidth={2 / z}
-              fill="none"
-            >
-              <path
-                d={wallPath(
-                  overlay.objects
-                    .filter((o) => o.level === level && o.kind === 'wall')
-                    .filter(inView(camera, (Math.hypot(w, h) + 60) / z, (Math.hypot(w, h) + 60) / z))
-                )}
-              />
-              {overlay.objects
-                .filter((o) => o.level === level && o.kind !== 'wall')
-                .filter(inView(camera, (Math.hypot(w, h) + 60) / z, (Math.hypot(w, h) + 60) / z))
-                .map((o) => (
-                  <polygon
-                    key={o.id}
-                    points={outline(o)
-                      .map((p) => p.x + ',' + p.y)
-                      .join(' ')}
-                  />
-                ))}
+          {other && (
+            <g className="editor-compare" strokeWidth={1.5 / cam.scale}>
+              <path d={other.walls} />
+              {[...other.areas, ...other.furniture.filter((o) => o.kind === 'desk' || o.kind === 'door')].map(
+                (o) => (
+                  <path key={o.id} d={path(corners(o))} />
+                )
+              )}
             </g>
           )}
-          {ids.length === 1 &&
-            floor
-              .find((o) => ids.includes(o.id))
-              ?.polygon?.map((p, i) => (
+        </g>
+        {tool.id !== 'paths' && (
+          <>
+            {labels.map((l) => (
+              <Label key={l.o.id} b={building} l={l} hover={hover === l.o.id && inspectable(l.o)} />
+            ))}
+            {unseen.map((o) => {
+              const p = project(o)
+              return <circle key={o.id} data-id={o.id} cx={p.x} cy={p.y} r={5} className="editor-dot" />
+            })}
+            <SeatNumbers
+              items={furniture.map((o) => (o.kind === 'seat' && !o.name ? { ...o, name: '?' } : o))}
+              project={project}
+              scale={cam.scale}
+              selected={single?.kind === 'seat' ? single.id : undefined}
+            />
+          </>
+        )}
+        {passages.map(({ a, b, key, isClosed }) => {
+          const p = project(liveNodes.get(a.id) ?? a),
+            q = project(liveNodes.get(b.id) ?? b)
+          return (
+            <line
+              key={key}
+              className="editor-passage"
+              data-closed={isClosed || undefined}
+              data-picked={passage === key || undefined}
+              data-route={route?.has(key) || undefined}
+              x1={p.x}
+              y1={p.y}
+              x2={q.x}
+              y2={q.y}
+            />
+          )
+        })}
+        {nodes.map((n) => {
+          const p = project(liveNodes.get(n.id) ?? n)
+          return (
+            <g
+              key={n.id}
+              data-node={n.id}
+              className="editor-node"
+              data-picked={picked.includes(n.id) || undefined}
+              data-private={n.private || undefined}
+            >
+              <circle cx={p.x} cy={p.y} r={10} fill="transparent" stroke="none" />
+              <circle cx={p.x} cy={p.y} r={picked.includes(n.id) ? 7 : 4.5} />
+            </g>
+          )
+        })}
+        {flying.map((o) => {
+          const p = project(o)
+          return <circle key={o.id} cx={p.x} cy={p.y} r={12} className="editor-pin" />
+        })}
+        {hover && isSelecting && !live.size && byId.get(hover) && isItem(byId.get(hover)!) && (
+          <path className="editor-hover" d={path(outline(leader(byId.get(hover)!)))} />
+        )}
+        {ghost.length > 0 && <path className="editor-outline" d={path(outline(ghost[0]))} />}
+        {tool.id !== 'paths' &&
+          chosen
+            .filter((o) => o.kind !== 'seat')
+            .map((o) => (
+              <path
+                key={o.id}
+                className={'editor-outline' + (o.polygon ? ' is-area' : '')}
+                d={path(outline(o), o.kind !== 'wall')}
+              />
+            ))}
+        {guides.map(([a, b], i) => (
+          <line key={i} className="editor-guide" {...line(project(a), project(b))} />
+        ))}
+        {turnable && lifted && (
+          <g data-handle="turn" className="editor-turn">
+            <line {...line(project(toWorld(turnable, { x: 0, y: -turnable.h! / 2 })), lifted)} />
+            <circle cx={lifted.x} cy={lifted.y} r={14} fill="transparent" stroke="none" />
+            <circle cx={lifted.x} cy={lifted.y} r={6} />
+          </g>
+        )}
+        {sizeable &&
+          [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+          ].map(([x, y]) => {
+            const p = project(toWorld(sizeable, { x: (x * sizeable.w!) / 2, y: (y * sizeable.h!) / 2 }))
+            return (
+              <g key={`${x},${y}`} data-handle={`${x},${y}`} className="editor-size">
+                <rect x={p.x - 11} y={p.y - 11} width={22} height={22} fill="transparent" stroke="none" />
+                <rect x={p.x - 5} y={p.y - 5} width={10} height={10} rx={3} />
+              </g>
+            )
+          })}
+        {shaped && (
+          <>
+            {shaped.polygon!.map((v, i) => {
+              const p = project(v)
+              return (
+                <g key={i} data-handle={'corner' + i} className="editor-size">
+                  <circle cx={p.x} cy={p.y} r={13} fill="transparent" stroke="none" />
+                  <circle cx={p.x} cy={p.y} r={5.5} />
+                </g>
+              )
+            })}
+            <g
+              data-handle="move"
+              className="editor-shift"
+              transform={`translate(${project(shaped).x} ${project(shaped).y + (shaped.kind === 'wall' ? 0 : 30)})`}
+            >
+              <circle r={13} />
+              <Move x={-8} y={-8} width={16} height={16} />
+            </g>
+          </>
+        )}
+        {isSizing && (
+          <text className="editor-measure" {...project(isSizing)}>
+            {isSizing.w!.toFixed(2)} × {isSizing.h!.toFixed(2)} м
+          </text>
+        )}
+        {pointsNow.length > 0 && (
+          <g>
+            <path className="editor-line" d={path(pointsNow.map(project), false)} />
+            {points.map((p, i) => {
+              const q = project(p)
+              return (
                 <circle
                   key={i}
-                  data-item={ids[0]}
-                  data-vertex={i}
-                  cx={p.x}
-                  cy={p.y}
-                  r={5 / z}
-                  stroke="#315bfd"
-                  strokeWidth={2 / z}
-                  fill="white"
+                  cx={q.x}
+                  cy={q.y}
+                  r={i || tool.id === 'wall' ? 4 : 7}
+                  className="editor-point"
                 />
-              ))}
-          {graph && (
-            <>
-              {[...scene.edges, ...(path || [])].map((e, i) => {
-                const a = nodes.get(e.from),
-                  f = nodes.get(e.to)
-                if (!a || !f || a.level !== level || f.level !== level) return null
-                const active = i >= scene.edges.length
-                const dx = f.x - a.x,
-                  dy = f.y - a.y
-                const amount = 2 / (z * (Math.hypot(dx, dy) || 1))
-                return (
-                  <line
-                    key={i}
-                    x1={a.x - dy * amount}
-                    x2={f.x - dy * amount}
-                    y1={a.y + dx * amount}
-                    y2={f.y + dx * amount}
-                    stroke={active ? '#2455fc' : closed(e, Date.now()) ? '#df481d' : '#4c918d'}
-                    strokeWidth={(active ? 5 : 3) / z}
-                  />
-                )
-              })}
-              {scene.nodes.map(
-                (n, i) =>
-                  n.level === level &&
-                  Math.abs(n.x - camera.x) * z < w / 2 + 12 &&
-                  Math.abs(n.y - camera.y) * z < h / 2 + 12 && (
-                    <g key={n.id} data-item={n.id} data-node="true">
-                      <circle
-                        cx={n.x}
-                        cy={n.y}
-                        r={10 / z}
-                        stroke={ids.includes(n.id) ? '#315bfd' : '#326663'}
-                        strokeWidth={(ids.includes(n.id) ? 4 : 1.5) / z}
-                        fill={n.private ? '#bbc5d5' : 'white'}
-                      />
-                      <text x={n.x} y={n.y} fontSize={10 / z} fill="#36506b">
-                        {i + 1}
-                      </text>
-                    </g>
-                  )
-              )}
-            </>
-          )}
-          {box && (
-            <rect
-              x={box.left}
-              y={box.top}
-              width={box.w}
-              height={box.h}
-              stroke="#315bfd"
-              strokeWidth={1 / z}
-              fill="#315bfd22"
-            />
-          )}
-          {drag?.guides?.x !== undefined && (
-            <line
-              x1={drag.guides.x}
-              x2={drag.guides.x}
-              y1={camera.y - h / z}
-              y2={camera.y + h / z}
-              stroke="#ed4b93"
-              strokeWidth={1 / z}
-            />
-          )}
-          {drag?.guides?.y !== undefined && (
-            <line
-              y1={drag.guides.y}
-              y2={drag.guides.y}
-              x1={camera.x - w / z}
-              x2={camera.x + w / z}
-              stroke="#ed4b93"
-              strokeWidth={1 / z}
-            />
-          )}
-        </g>
+              )
+            })}
+          </g>
+        )}
+        {measure > 0 && cursor && (
+          <text className="editor-measure" x={project(cursor).x} y={project(cursor).y - 18}>
+            {measure.toFixed(2).replace('.', ',')} м
+          </text>
+        )}
+        {frame && (
+          <rect
+            className="editor-frame"
+            x={Math.min(project(frame[0]).x, project(frame[1]).x)}
+            y={Math.min(project(frame[0]).y, project(frame[1]).y)}
+            width={Math.abs(project(frame[0]).x - project(frame[1]).x)}
+            height={Math.abs(project(frame[0]).y - project(frame[1]).y)}
+          />
+        )}
       </svg>
-      <div className="ed-ruler">
-        <div style={{ width: scale * z }} />
-        {scale} м
-      </div>
-      <div className="ed-zoom">
-        <button title="Уместить этаж" onClick={() => fit()}>
-          <Scan />
-        </button>
-        <button title="Показать выделение" disabled={!ids.length || graph} onClick={() => fit(true)}>
-          <Crosshair />
-        </button>
-        <button title="Уменьшить" onClick={() => set({ ...camera, z: clamp(z / 1.35) })}>
-          <Minus />
-        </button>
-        <button title="Увеличить" onClick={() => set({ ...camera, z: clamp(z * 1.35) })}>
-          <Plus />
-        </button>
-      </div>
-    </div>
+      <HStack className="v-scale" gap={2} vAlign="center">
+        <svg width={step * cam.scale + 2} height="8" aria-hidden="true">
+          <path
+            d={'M1 2v5h' + step * cam.scale + 'v-5'}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+        </svg>
+        <Text type="supporting">{step} м</Text>
+      </HStack>
+    </section>
   )
+}
+
+const line = (a: Point, b: Point) => ({ x1: a.x, y1: a.y, x2: b.x, y2: b.y })
+
+/** Another size of an object; the seats of a desk are laid out again. */
+export function resized(b: Building, o: MapObject, size: Partial<MapObject>): Building {
+  const props = o.props?.templateId ? { ...o.props, templateOverride: 'true' } : o.props
+  const body = { ...o, ...size, props }
+  if (o.kind !== 'desk' || !o.w || !o.h) return applyEdits(b, [body])
+  const kids = kidsOf(b.objects, o.id)
+  const [left, right] = [seatsOn(o, kids, 'left').length, seatsOn(o, kids, 'right').length]
+  return applyEdits(b, [body, ...seat(body, o, kids, left, right)])
 }

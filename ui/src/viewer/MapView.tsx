@@ -1,463 +1,630 @@
-import { orient } from '../frame'
-import { memo, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import {
-  Armchair,
-  BookOpen,
-  Coffee,
-  Cross,
-  DoorOpen,
-  Droplet,
-  Info,
-  LogIn,
-  Maximize,
-  Minus,
-  Moon,
-  Plus,
-  Plug,
-  Printer,
-  Star,
-  Sun,
-  Wifi,
-  ArrowUpDown,
-  Footprints,
-  MapPin,
-  type LucideIcon,
-} from 'lucide-react'
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+  type RefObject,
+  type ReactNode,
+} from 'react'
+import { Maximize, Minus, Plus } from 'lucide-react'
+import { ButtonGroup } from '@astryxdesign/core/ButtonGroup'
+import { Button } from '@astryxdesign/core/Button'
+import { Icon } from '@astryxdesign/core/Icon'
+import { IconButton } from '@astryxdesign/core/IconButton'
+import { Text } from '@astryxdesign/core/Text'
+import { HStack } from '@astryxdesign/core/Stack'
+import './plan.css'
 import type { Building, MapObject, Point } from '../model'
+import { orient } from '../frame'
+import { floor, floorText, inspectable, isObject, purpose, title, tone } from './catalog'
+import { tint, Landmark } from './symbols'
+import { RouteOverlay } from './RouteOverlay'
+import {
+  around,
+  bounds,
+  cameraFor,
+  clamp,
+  corners,
+  floorGeometry,
+  labelsFor,
+  legs,
+  projects,
+  type Camera,
+  type PlanLabel,
+  type Size,
+  type Rect,
+} from './layout'
 import type { Path, Place } from './routes'
-import { floor, inspectable, title } from './catalog'
+import { lift, wallSides } from './walls'
 
-const icons = new Map<string, LucideIcon>(
-  Object.entries({
-    plug: Plug,
-    socket: Plug,
-    seat: Armchair,
-    coffee: Coffee,
-    book: BookOpen,
-    droplet: Droplet,
-    cooler: Droplet,
-    wifi: Wifi,
-    printer: Printer,
-    cross: Cross,
-    aid: Cross,
-    door: DoorOpen,
-    room: DoorOpen,
-    star: Star,
-    info: Info,
-    lift: ArrowUpDown,
-    stairs: Footprints,
-    entrance: LogIn,
-  })
-)
-
-export function symbol(building: Building, kind: string) {
-  return icons.get(building.types?.[kind]?.icon) ?? icons.get(kind) ?? MapPin
-}
-
-type Camera = Point & { scale: number }
 type Props = {
   building: Building
   level: number
-  levels: number[]
-  changeLevel: (level: number) => void
+  levels?: number[]
   selected?: Place
   path?: Path
+  legIndex?: number
+  changeLevel: (level: number) => void
   onPick: (place: Place) => void
-  picking: boolean
-  dark: boolean
-  toggle: () => void
+  /** A tap picks the point under it, not the object. */
+  picking?: boolean
+  onDismiss?: () => void
+  highlights?: Set<string>
+  hover?: string
+  onHover?: (place?: string) => void
+  overview?: number
+  children?: ReactNode
+  /** Layout state of the floating panel: the camera keeps clear of it. */
+  panel?: 'none' | 'open' | 'full'
+  /** What each floor holds for the current category or route. */
+  marks?: Map<number, number>
 }
-
-function bounds(points: Point[]) {
-  let left = Infinity,
-    top = Infinity,
-    right = -Infinity,
-    bottom = -Infinity
-  for (const p of points.length ? points : [{ x: 0, y: 0 }]) {
-    left = Math.min(left, p.x)
-    top = Math.min(top, p.y)
-    right = Math.max(right, p.x)
-    bottom = Math.max(bottom, p.y)
-  }
-  return { x: (left + right) / 2, y: (top + bottom) / 2, w: right - left, h: bottom - top }
+export function shape(o: MapObject) {
+  return o.polygon?.length ? (
+    <polygon points={o.polygon.map((p) => p.x + ',' + p.y).join(' ')} />
+  ) : (
+    <rect
+      x={-(o.w || 0.5) / 2}
+      y={-(o.h || 0.5) / 2}
+      width={o.w || 0.5}
+      height={o.h || 0.5}
+      transform={`translate(${o.x} ${o.y}) rotate(${o.angle || 0})`}
+    />
+  )
 }
-
-function corners(o: MapObject) {
-  if (o.polygon?.length) return o.polygon
-  const w = (o.w || 1) / 2,
-    h = (o.h || 1) / 2
-  return [
-    { x: o.x - w, y: o.y - h },
-    { x: o.x + w, y: o.y + h },
-  ]
-}
-
-function priority(o: MapObject) {
-  return ['corridor', 'room', 'wall', 'door', 'desk', 'chair', 'seat'].indexOf(o.kind) + 1 || 8
-}
-
-const Glyph = memo(function Glyph({
-  building,
-  o,
-  scale,
-  active,
-  focus,
-}: {
-  building: Building
-  o: MapObject
-  scale: number
-  active: boolean
-  focus: boolean
-}) {
-  const { kind, w = 0.65, h = 0.65, angle = 0 } = o
-  const pos = 'translate(' + o.x + ' ' + o.y + ')'
-  const transform = pos + ' rotate(' + angle + ')'
-  const attrs = { 'data-id': o.id, className: 'v-' + (active ? 'active' : 'item') }
-  const points = o.polygon?.map((p) => p.x + ',' + p.y).join(' ')
-  if (kind === 'room' || kind === 'corridor') {
-    const box = bounds(corners(o))
-    const font = Math.min(19, (box.w * scale) / ((o.name?.length || 1) * 0.68 + 1), box.h * scale * 0.36)
-    const name = o.props?.title
-    const detail = name && box.w * scale > name.length * 7 + 18 && box.h * scale > 62
-    return (
-      <g {...attrs}>
-        <g
-          fill={active || focus ? 'var(--v-tint)' : kind === 'room' ? 'var(--v-paper)' : 'var(--v-hall)'}
-          stroke={active ? 'var(--v-blue)' : 'var(--v-line)'}
-          strokeWidth={Math.max(0.04, (active ? 2 : 1) / scale)}
-        >
-          {points ? (
-            <polygon points={points} />
-          ) : (
-            <rect transform={transform} x={-w / 2} y={-h / 2} width={w} height={h} />
-          )}
-        </g>
-        {kind === 'room' && font >= 10 && (!focus || scale < 100) && (
-          <g
-            transform={
-              'translate(' +
-              box.x +
-              ' ' +
-              box.y +
-              ') rotate(' +
-              building.bearing +
-              ') scale(' +
-              1 / scale +
-              ')'
-            }
-          >
-            <text y={detail ? -9 : 0} fontSize={font} fontWeight={700} fill="var(--v-ink)">
-              {o.name}
-            </text>
-            {detail && (
-              <text y={11} fontSize={13} fill="var(--v-muted)">
-                {name}
-              </text>
-            )}
-          </g>
-        )}
-      </g>
-    )
-  }
-  if (kind === 'wall' && points)
-    return (
-      <polyline
-        points={points}
-        fill="none"
-        stroke="var(--v-wall)"
-        strokeWidth={Math.max(0.105, 2 / scale)}
-        strokeLinejoin="round"
-        strokeLinecap="round"
-      />
-    )
-  if (kind === 'door')
-    return (
-      <g transform={transform} {...attrs}>
-        <rect x={-w / 2} y={-0.12} width={w} height={0.24} fill="var(--v-hall)" />
-        <path
-          d={'M' + -w / 2 + ' 0v' + -w + 'a' + w + ' ' + w + ' 0 0 1 ' + w + ' ' + w}
-          fill="none"
-          stroke="var(--v-wall)"
-          strokeWidth={0.038}
-        />
-      </g>
-    )
-  if (kind === 'desk' || kind === 'chair' || kind === 'seat') {
-    if (scale < 18 && !active) return null
-    const seat = kind === 'seat'
-    const desk = kind === 'desk'
-    if (!seat)
-      return (
-        <rect
-          {...attrs}
-          transform={transform}
-          x={-w / 2}
-          y={-h / 2}
-          width={w}
-          height={h}
-          rx={desk ? 0.1 : 0.2}
-          stroke="var(--v-furniture-line)"
-          strokeWidth={0.024}
-          fill={desk ? 'var(--v-desk)' : 'var(--v-chair)'}
-        />
-      )
-    const right = o.props?.side === 'right'
-    const size = Math.min(w, h)
-    const font = Math.min(16, size * scale * 0.65, (size * scale) / (Math.max(1, o.name?.length || 0) * 0.7))
-    return (
-      <g {...attrs}>
-        <g transform={transform}>
-          <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="transparent" />
-          <rect
-            x={right ? w * 0.29 : -w * 0.56}
-            y={-size * 0.35}
-            width={w * 0.27}
-            height={size * 0.7}
-            rx={0.1}
-            fill="var(--v-back)"
-          />
-          <ellipse
-            rx={w * 0.45}
-            ry={Math.min(h * 0.45, w * 0.5)}
-            stroke="var(--v-paper)"
-            strokeWidth={1 / scale}
-            fill={active ? 'var(--v-blue)' : 'var(--v-seat)'}
-          />
-          {active && (
-            <ellipse
-              rx={w * 0.45 + 2 / scale}
-              ry={Math.min(h * 0.45, w * 0.5) + 2 / scale}
-              stroke="var(--v-blue)"
-              fill="none"
-              strokeWidth={2 / scale}
-            />
-          )}
-        </g>
-        {font >= 9 && (
-          <text
-            transform={pos + ' rotate(' + building.bearing + ')'}
-            fontWeight={700}
-            fontSize={font / scale}
-            fill={active ? 'var(--v-paper)' : 'var(--v-ink)'}
-          >
-            {o.name}
-          </text>
-        )}
-      </g>
-    )
-  }
-  if (!active && scale < 16 && !['entrance', 'lift', 'stairs'].includes(kind)) return null
-  const Icon = symbol(building, kind)
-  const color = building.types?.[kind]?.color
-  const tint = color && /^#[0-9a-f]{6}$/i.test(color) ? color : 'var(--v-blue)'
+export const Areas = memo(function Areas({ items }: { items: MapObject[] }) {
   return (
-    <g transform={pos + ' rotate(' + building.bearing + ') scale(' + 1 / scale + ')'} {...attrs}>
-      <circle r={13} fill="var(--v-paper)" stroke={tint} strokeWidth={1.5} />
-      <Icon x={-8} y={-8} width={16} height={16} color={tint} />
-      <title>{title(building, o)}</title>
+    <g className="v-rooms">
+      {items.map((o) => {
+        const k = purpose(o)
+        const category = k === 'corridor' ? 'passage' : tone(k)
+        return (
+          <g
+            key={o.id}
+            data-id={o.id}
+            data-use={category}
+            data-study={o.props?.subclass === 'education' || undefined}
+            className={inspectable(o) ? 'v-item' : ''}
+          >
+            {shape(o)}
+          </g>
+        )
+      })}
     </g>
   )
 })
 
-function RouteLine({ path, level, scale }: { path: Path; level: number; scale: number }) {
-  const line = path.nodes
-    .map((n, i) =>
-      n.level !== level ? '' : (path.nodes[i - 1]?.level === level ? 'L' : 'M') + n.x + ',' + n.y
-    )
-    .join(' ')
+export function Furnishings({
+  items,
+  scale,
+  selected,
+}: {
+  items: MapObject[]
+  scale: number
+  selected?: string
+}) {
   return (
-    <g pointerEvents="none" strokeLinejoin="round" strokeLinecap="round" fill="none">
-      <path d={line} stroke="var(--v-paper)" strokeWidth={9 / scale} />
-      <path d={line} stroke="var(--v-blue)" strokeWidth={5 / scale} />
-      {path.nodes.map(
-        (n, i) =>
-          n.level === level &&
-          (path.nodes[i - 1]?.level !== level || path.nodes[i + 1]?.level !== level) && (
-            <circle
-              key={i}
-              cx={n.x}
-              cy={n.y}
-              r={6 / scale}
-              fill="var(--v-paper)"
-              stroke="var(--v-blue)"
-              strokeWidth={4 / scale}
-            />
-          )
+    <>
+      {items.map((o) => {
+        const active = o.id === selected
+        if (scale < 15 && !active && o.kind !== 'door') return null
+        const { w = 0.6, h = 0.6 } = o,
+          sign = o.props?.side === 'right' ? 1 : -1
+        const desk = o.kind === 'desk',
+          seat = o.kind === 'seat'
+
+        return (
+          <g
+            key={o.id}
+            data-id={o.id}
+            className={'v-furniture ' + (active ? 'is-active' : '')}
+            transform={`translate(${o.x} ${o.y}) rotate(${o.angle || 0})`}
+          >
+            {o.kind === 'door' ? (
+              <>
+                <rect x={-w / 2} y={-0.12} width={w} height={0.24} fill="var(--map-hall)" />
+                {scale > 12 && (
+                  <path
+                    d={`M${-w / 2} 0v${-w}a${w} ${w} 0 0 1 ${w} ${w}`}
+                    transform={o.props?.swing === 'right' ? 'scale(-1 1)' : undefined}
+                    fill="none"
+                    stroke="var(--map-edge)"
+                    strokeWidth={0.025}
+                  />
+                )}
+              </>
+            ) : seat ? (
+              <>
+                <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="transparent" />
+                <g
+                  transform={`translate(${sign * (w / 2 + 0.11)} 0) scale(${sign} 1)`}
+                  fill="var(--chair)"
+                  stroke="var(--chair-line)"
+                  strokeWidth={0.02}
+                >
+                  <rect x={-0.12} y={-0.22} width={0.36} height={0.44} rx={0.1} />
+                  <rect x={0.18} y={-0.21} width={0.095} height={0.42} rx={0.045} />
+                </g>
+              </>
+            ) : (
+              <rect
+                className={desk ? 'v-desk' : 'v-chair'}
+                x={-w / 2}
+                y={-h / 2}
+                width={w}
+                height={h}
+                rx={desk ? 0.075 : 0.16}
+                strokeWidth={Math.max(0.018, 1 / scale)}
+              />
+            )}
+          </g>
+        )
+      })}
+    </>
+  )
+}
+
+export function SeatNumbers({
+  items,
+  project,
+  scale,
+  selected,
+}: {
+  items: MapObject[]
+  project: (p: Point) => Point
+  scale: number
+  selected?: string
+}) {
+  const r = clamp(scale * 0.317, 7.8, 17)
+  return (
+    <g>
+      {items.map((o) => {
+        // A seat without a number is not something to come to yet.
+        if (o.kind !== 'seat' || !o.name || (scale < 15 && o.id !== selected)) return null
+        const c = project(o),
+          active = o.id === selected
+        return (
+          <g
+            key={o.id}
+            data-id={o.id}
+            transform={`translate(${c.x} ${c.y})`}
+            className={'v-dot' + (active ? ' selected' : '')}
+          >
+            <title>{'Место ' + o.name}</title>
+            {active && <circle r={r + 2} fill="none" stroke="var(--seat-selected)" strokeWidth={2} />}
+            <circle r={r} className="v-dot-bg" strokeWidth={1.4} />
+            <text fontSize={clamp(r * 1.05, 9, 14)}>{o.name}</text>
+          </g>
+        )
+      })}
+    </g>
+  )
+}
+export function Label({ b, l, hover }: { b: Building; l: PlanLabel; hover: boolean }) {
+  const { o, icon, main, sub, size, emphasis, key } = l
+
+  const r = emphasis ? 16 : size <= 11 ? 10 : 12
+  const y = icon ? r + size * 0.7 + 4 : sub ? -9 : 0
+  return (
+    <g
+      className={'v-label v-item' + (hover || emphasis ? ' is-emphasis' : '')}
+      data-id={o.id}
+      transform={`translate(${l.x} ${l.y})`}
+    >
+      {icon && (
+        <g style={{ color: tint(b, key) }} className="v-poi">
+          <circle r={r + 5} fill="transparent" />
+          <rect
+            x={-r}
+            y={-r}
+            width={r * 2}
+            height={r * 2}
+            rx={r * 0.55}
+            fill="currentColor"
+            stroke="var(--map-keyline)"
+            strokeWidth={1.6}
+          />
+          <Landmark
+            b={b}
+            kind={key}
+            x={-r * 0.6}
+            y={-r * 0.6}
+            width={r * 1.2}
+            height={r * 1.2}
+            strokeWidth={2.25}
+            color="var(--map-marker)"
+          />
+        </g>
       )}
+      {main && (
+        <text className="v-place-text" y={y} fontSize={size}>
+          {main}
+        </text>
+      )}
+      {sub && (
+        <text className="v-place-sub" y={y + 16} fontSize={12}>
+          {sub}
+        </text>
+      )}
+      <title>{title(b, o)}</title>
     </g>
   )
 }
 
+/** Solid walls that stand up when the plan is close, seen from right above as in MapLibre. */
+function Walls({
+  geo,
+  camera,
+  view,
+  bearing,
+  children,
+}: {
+  geo: ReturnType<typeof floorGeometry>
+  camera: Camera
+  view: WindowBox
+  bearing: number
+  /** Outlines that lie on top of the walls. */
+  children: ReactNode
+}) {
+  const up = lift(camera.scale, view.canvas.height)
+  const sides = up
+    ? wallSides(geo.rings, camera, up, {
+        left: view.x,
+        right: view.canvas.width - view.x,
+        top: view.y,
+        bottom: view.canvas.height - view.y,
+      })
+    : []
+  return (
+    <g transform={`translate(${view.x} ${view.y})`} className="v-walls">
+      {sides.map(({ shade, d }, i) => (
+        <path key={i} className="v-wall-side" data-shade={shade} d={d} />
+      ))}
+      <g
+        transform={`scale(${camera.scale * (1 + up)}) translate(${-camera.x} ${-camera.y}) rotate(${-bearing})`}
+      >
+        <WallTops d={geo.walls} scale={camera.scale} raised={up > 0} />
+        {children}
+      </g>
+    </g>
+  )
+}
+/** Thin walls keep a visible line on the overview. */
+export const WallTops = memo(function WallTops({
+  d,
+  scale,
+  raised,
+}: {
+  d: string
+  scale: number
+  raised?: boolean
+}) {
+  return (
+    <path
+      className="v-wall"
+      data-raised={raised || undefined}
+      d={d}
+      strokeWidth={Math.max(0, 1.3 / scale - 0.1)}
+    />
+  )
+})
+
+function Pin({ x, y }: Point) {
+  return (
+    <path
+      className="v-pin"
+      transform={`translate(${x} ${y})`}
+      d="M0 1C-3-5-13-11-13-22A13 13 0 1 1 13-22C13-11 3-5 0 1ZM0-27a5 5 0 1 0 .01 0Z"
+    />
+  )
+}
+const inside = (p: Point, ring: Point[]) =>
+  ring.reduce((is, a, i) => {
+    const b = ring[(i + 1) % ring.length]
+    return a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x ? !is : is
+  }, false)
+
+type WindowBox = Size & Point & { canvas: Size; reserved: Rect[] }
+// Fit the camera to the unobstructed area, but render geometry right to the
+// edges. Keep text and landmarks out from under floating controls.
+function useWindow(frame: RefObject<HTMLDivElement | null>, svg: RefObject<SVGSVGElement | null>) {
+  const [view, set] = useState<WindowBox>({
+    width: 800,
+    height: 500,
+    x: 400,
+    y: 250,
+    canvas: { width: 800, height: 500 },
+    reserved: [],
+  })
+  useLayoutEffect(() => {
+    const canvas = svg.current!,
+      win = frame.current!
+    const panels = Array.from(
+      win.parentElement!.querySelectorAll<HTMLElement>(
+        '.map-side,.v-scale,.v-floors,.v-zoom,.studio-bar,.map-search,.map-chips'
+      )
+    )
+    const measure = () => {
+      const rect = win.getBoundingClientRect(),
+        bounds = canvas.getBoundingClientRect()
+      const reserved = panels
+        .map((el) => el.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.height > 0)
+        .map((r) => ({
+          x: r.left - bounds.left + r.width / 2,
+          y: r.top - bounds.top + r.height / 2,
+          w: r.width,
+          h: r.height,
+        }))
+      set({
+        x: rect.left - bounds.left + rect.width / 2,
+        y: rect.top - bounds.top + rect.height / 2,
+        width: rect.width,
+        height: rect.height,
+        canvas: { width: bounds.width, height: bounds.height },
+        reserved,
+      })
+    }
+    const ob = new ResizeObserver(measure)
+    for (const el of [win, canvas, ...panels]) ob.observe(el)
+    measure()
+    return () => ob.disconnect()
+  }, [frame, svg])
+  return view
+}
+
+/** Landmarks and seats are smaller than a fingertip. */
+const REACH = 22
+
 export default function MapView({
   building,
   level,
-  levels,
-  selected,
+  levels = [],
+  selected: chosen,
   path,
+  legIndex,
   changeLevel,
   onPick,
   picking,
-  dark,
-  toggle,
+  onDismiss,
+  highlights,
+  hover,
+  onHover,
+  overview,
+  children,
+  panel = 'none',
+  marks,
 }: Props) {
+  const frame = useRef<HTMLDivElement>(null)
+  const selected = isObject(chosen) ? chosen : undefined
+  const spot = chosen && !isObject(chosen) && chosen.level === level ? chosen : undefined
+
   const svg = useRef<SVGSVGElement>(null)
-  const [{ width, height }, resize] = useState({ width: 800, height: 500 })
-  const objects = useMemo(
-    () => building.objects.filter((o) => o.level === level).sort((a, b) => priority(a) - priority(b)),
-    [building, level]
-  )
-  const local: Place | undefined = selected && selected.level === level ? selected : undefined
-  const selectedId = local && 'id' in local ? local.id : undefined
-  const picked = objects.find((o) => o.id === selectedId)
-  const roomId = picked?.room ?? selectedId
-  const room = objects.find((o) => o.kind === 'room' && o.id === roomId)
-  const [manual, move] = useState<Camera>()
-  const fit = useMemo(() => {
-    const route = path?.nodes.filter((n) => n.level === level)
-    const points = route?.length
-      ? [...route, ...(local ? [local] : [])]
-      : room
-        ? corners(room)
-        : local
-          ? [local]
-          : objects.flatMap(corners)
-    const box = bounds(points.map((p) => orient(p, -building.bearing)))
-    const scale = Math.max(
-      0.02,
-      Math.min(
-        140,
-        (width - (width < 560 ? 84 : 130)) / Math.max(4, box.w + 1),
-        (height - 82) / Math.max(4, box.h + 1)
-      )
-    )
-    return { x: box.x + 18 / scale, y: box.y, scale }
-  }, [width, height, objects, local, room, path, level])
-  useLayoutEffect(() => {
-    const observer = new ResizeObserver(([entry]) => resize(entry.contentRect))
-    observer.observe(svg.current!)
-    return () => observer.disconnect()
-  }, [])
-  // Keep the user's pan/zoom when a time check reproduces the same route.
-  const pathKey = path && JSON.stringify(path.nodes.map((n) => n.id))
-  const previous = useRef<{ room?: string; pathKey?: string }>({})
-  useLayoutEffect(() => {
-    // Switching between visible seats on a zoomed plan should not zoom back out.
-    const before = previous.current
-    previous.current = { room: room?.id, pathKey }
-    if (
-      room &&
-      picked?.kind === 'seat' &&
-      before.room === room.id &&
-      !before.pathKey &&
-      !pathKey &&
-      manual &&
-      Math.abs(orient(picked, -building.bearing).x - manual.x) * manual.scale < width / 2 - 60 &&
-      Math.abs(orient(picked, -building.bearing).y - manual.y) * manual.scale < height / 2 - 48
-    )
-      return
-    move(undefined)
-  }, [level, selected, pathKey])
-  const camera = manual ?? fit
+  const view = useWindow(frame, svg)
+  const objects = useMemo(() => building.objects.filter((o) => o.level === level), [building, level])
+  const byId = useMemo(() => new Map(objects.map((o) => [o.id, o])), [objects])
+  const angle = building.bearing
+  const geo = useMemo(() => floorGeometry(objects, angle), [objects, angle])
+  const current = selected?.level === level ? selected : undefined
+  const active = current
+  const room = active?.room ? byId.get(active.room) : undefined
+  const routeLegs = useMemo(() => (path ? legs(path) : []), [path])
+  const i = legIndex ?? routeLegs.findIndex((l) => l.level === level)
+  const leg = routeLegs[i]
+  const context = room || active
+  const focusBox = useMemo(() => {
+    if (leg) {
+      const ps: Point[] = [...leg.nodes]
+      if (current && i === routeLegs.length - 1) ps.push(...(room ? corners(room) : [current]))
+      return cameraFor(bounds(ps.map((p) => orient(p, -angle))), view, 'route')
+    }
+    if (context && geo.footprints.has(context.id)) {
+      const box = geo.footprints.get(context.id)!
+      if (context.kind === 'room' && geo.furniture.some((o) => o.kind === 'seat' && o.room === context.id)) {
+        if (view.width < 520) {
+          // In a seat picker use the bounds of the desks, not the empty far corner.
+          const desks = geo.furniture.filter((o) => o.kind === 'desk' && o.room === context.id)
+          if (desks.length) {
+            const inset = bounds(desks.flatMap(corners).map((p) => orient(p, -angle)))
+            return {
+              ...inset,
+              scale: clamp(
+                Math.min((view.width - 32) / (inset.w + 0.9), (view.height - 22) / (inset.h + 0.36)),
+                12,
+                85
+              ),
+            }
+          }
+        }
+        const fitted = cameraFor(box, view, 'room')
+        // At room scale do not waste a third of a phone screen on white margins.
+        return {
+          ...fitted,
+          scale: Math.max(
+            fitted.scale,
+            Math.min(
+              96,
+              (view.width - 18) / Math.max(4, box.w + 0.25),
+              (view.height - 20) / Math.max(4, box.h + 0.25)
+            )
+          ),
+        }
+      }
+      // Keep the neighbours and the corridor in view: a room alone says nothing about where it is.
+      if (context.kind === 'room')
+        return cameraFor(around(box, geo.extent, view.width < 520 ? 24 : 44, 30), view, 'room')
+      return cameraFor(box, view, 'point')
+    }
+    if (spot) return cameraFor({ ...orient(spot, -angle), w: 0, h: 0 }, view, 'point')
+    if (current) return cameraFor({ ...orient(current, -angle), w: 0, h: 0 }, view, 'point')
+    return cameraFor(geo.extent, view, 'overview')
+  }, [context, current, room, i, geo, leg, view, angle, routeLegs, spot])
+  const focusKey = [
+    building.id,
+    level,
+    overview,
+    leg ? leg.nodes[0].id : '',
+    leg?.nodes.at(-1)?.id,
+    context?.id,
+    spot && spot.x + ',' + spot.y,
+  ].join(':')
+  const [manual, setCamera] = useState<{ key: string; value: Camera }>()
+  const camera = manual?.key === focusKey ? manual.value : focusBox
   const { x, y, scale } = camera
-  const current = useRef(camera)
+  const cameraRef = useRef(camera)
+  const touch = useRef(new Map<number, Point>())
+  const start = useRef<(Point & { id?: string }) | null>(null)
+  const currentNav = useRef({ view, geo, focusKey })
   useLayoutEffect(() => {
-    current.current = camera
+    cameraRef.current = camera
+    currentNav.current = { view, geo, focusKey }
   })
   function navigate(dx: number, dy: number, factor = 1, cx = 0, cy = 0) {
-    const c = current.current
-    const s = Math.min(400, Math.max(0.02, c.scale * factor))
+    const c = cameraRef.current
+    const { view, geo, focusKey } = currentNav.current
+    const min = cameraFor(geo.extent, view, 'overview').scale
+    const s = clamp(c.scale * factor, Math.min(min * 0.82, c.scale), 200)
+    const box = geo.extent
+    const newX = c.x + cx / c.scale - (cx + dx) / s,
+      newY = c.y + cy / c.scale - (cy + dy) / s
     const next = {
-      x: c.x + cx / c.scale - (cx + dx) / s,
-      y: c.y + cy / c.scale - (cy + dy) / s,
+      x: clamp(newX, box.x - box.w / 2, box.x + box.w / 2),
+      y: clamp(newY, box.y - box.h / 2, box.y + box.h / 2),
       scale: s,
     }
-    current.current = next
-    move(next)
+    cameraRef.current = next
+    setCamera({ key: focusKey, value: next })
   }
-  useLayoutEffect(() => {
+  const point = (clientX: number, clientY: number) => {
+    const rect = svg.current!.getBoundingClientRect(),
+      v = currentNav.current.view
+    return { x: clientX - rect.x - v.x, y: clientY - rect.y - v.y }
+  }
+  useEffect(() => {
     const el = svg.current!
-    function wheel(event: WheelEvent) {
-      event.preventDefault()
-      const rect = el.getBoundingClientRect()
-      navigate(
-        0,
-        0,
-        Math.exp(-event.deltaY * 0.0025),
-        event.clientX - rect.x - rect.width / 2,
-        event.clientY - rect.y - rect.height / 2
-      )
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const p = point(e.clientX, e.clientY)
+      navigate(0, 0, Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.06 : 0.0027)), p.x, p.y)
     }
     el.addEventListener('wheel', wheel, { passive: false })
     return () => el.removeEventListener('wheel', wheel)
   }, [])
-
-  const pointers = useRef(new Map<number, Point>()).current
-  const tap = useRef<(Point & { id?: string }) | undefined>(undefined)
-  function point(event: PointerEvent) {
-    const rect = svg.current!.getBoundingClientRect()
-    return { x: event.clientX - rect.x - width / 2, y: event.clientY - rect.y - height / 2 }
-  }
-  function gesture() {
-    const [a, b = a] = pointers.values()
+  const gesture = () => {
+    const [a, b = a] = touch.current.values()
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }
   }
+  function down(e: PointerEvent<SVGSVGElement>) {
+    if (e.button !== 0) return
+    const p = point(e.clientX, e.clientY)
+    touch.current.set(e.pointerId, p)
+    start.current =
+      touch.current.size === 1
+        ? {
+            ...p,
+            id: (e.target as Element).closest('[data-id]')?.getAttribute('data-id') ?? undefined,
+          }
+        : null
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+  function move(e: PointerEvent<SVGSVGElement>) {
+    if (!touch.current.has(e.pointerId)) return
+    const old = gesture(),
+      p = point(e.clientX, e.clientY)
+    if (start.current && Math.hypot(p.x - start.current.x, p.y - start.current.y) < 5) return
+    touch.current.set(e.pointerId, p)
+    start.current = null
+    const after = gesture()
+    navigate(after.x - old.x, after.y - old.y, after.d / old.d, old.x, old.y)
+  }
+  function release(e: PointerEvent<SVGSVGElement>) {
+    touch.current.delete(e.pointerId)
+    start.current = null
+  }
+  function up(e: PointerEvent<SVGSVGElement>) {
+    const p = start.current
+    release(e)
+    if (p && !path) pick(p, p.id)
+  }
+  /** What is at a point of the screen, in pixels from the point the camera looks at. */
+  function pick(p: Point, id?: string) {
+    const plan = orient({ x: x + p.x / scale, y: y + p.y / scale }, angle)
+    if (picking) return onPick({ level, ...plan })
+    let obj = id ? byId.get(id) : undefined
+    if (scale >= 15 && obj?.kind !== 'seat') {
+      let nearest = REACH
+      for (const seat of geo.furniture) {
+        if (seat.kind !== 'seat') continue
+        const pt = project(seat),
+          d = Math.hypot(pt.x - view.x - p.x, pt.y - view.y - p.y)
+        if (d < nearest) {
+          nearest = d
+          obj = seat
+        }
+      }
+    }
+    const place = obj && (inspectable(obj) ? obj : obj.room ? byId.get(obj.room) : undefined)
+    if (place) onPick(place)
+    else onDismiss?.()
+  }
+  /** The object in the middle of the window, for the keyboard. */
+  function middle() {
+    const near = labels.find((l) => Math.hypot(l.x - view.x, l.y - view.y) < REACH)
+    if (near) return near.o.id
+    const at = orient({ x, y }, angle)
+    return objects.findLast((o) => inspectable(o) && inside(at, corners(o)))?.id
+  }
+  const project = (p: Point) => projects(camera, orient(p, -angle), view)
+  const points = leg?.nodes.map(project) ?? []
+  const seats = geo.furniture
+  const showSeats = scale >= 15 && seats.some((o) => o.kind === 'seat' && o.room === context?.id)
+  const labels = labelsFor(
+    geo,
+    camera,
+    view.canvas,
+    view,
+    active?.id,
+    highlights,
+    points,
+    view.reserved
+  ).filter((l) => !showSeats || l.o.id !== context?.id)
   const step =
-    [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].filter((n) => n * scale <= 90).at(-1) ?? 0.1
+    [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].filter((n) => n * scale <= 76).at(-1) ?? 0.1
+  const marked = geo.areas.flatMap((o) => {
+    const chosen = o.id === active?.id || o.id === room?.id
+    if (!chosen && o.id !== hover && !highlights?.has(o.id)) return []
+    return [{ o, look: chosen ? ' is-highlight' : o.id === hover ? ' is-hover' : '' }]
+  })
+  const tooShort = view.canvas.height < 330
   return (
-    <section className="v-map" aria-label="Интерактивный план">
+    <section
+      className={
+        'plan-surface plan-focus panel-' + panel + (path ? ' with-path' : '') + (picking ? ' is-picking' : '')
+      }
+      aria-label="Карта кампуса"
+    >
+      <HStack className="map-frame" ref={frame} />
       <svg
         ref={svg}
-        className={'v-stage' + (picking ? ' v-picking' : '')}
+        className="v-map"
         role="img"
+        aria-label={'План · ' + floor(level) + ' этаж'}
         tabIndex={0}
-        aria-label={
-          'Этаж ' +
-          floor(level) +
-          '. Стрелки для перемещения, плюс и минус для масштаба. Объекты доступны в списке.'
-        }
-        style={{ cursor: picking ? 'crosshair' : undefined }}
-        onPointerDown={(e) => {
-          if (e.button !== 0) return
-          const p = point(e)
-          pointers.set(e.pointerId, p)
-          tap.current =
-            pointers.size === 1
-              ? { ...p, id: (e.target as Element).closest('[data-id]')?.getAttribute('data-id') ?? undefined }
-              : undefined
-          e.currentTarget.setPointerCapture(e.pointerId)
-        }}
-        onPointerMove={(e) => {
-          if (!pointers.has(e.pointerId)) return
-          const before = gesture()
-          const p = point(e)
-          pointers.set(e.pointerId, p)
-          if (tap.current && Math.hypot(p.x - tap.current.x, p.y - tap.current.y) <= 5) return
-          tap.current = undefined
-          const after = gesture()
-          navigate(after.x - before.x, after.y - before.y, after.d / before.d, before.x, before.y)
-        }}
-        onPointerCancel={(e) => {
-          pointers.delete(e.pointerId)
-          tap.current = undefined
-        }}
-        onLostPointerCapture={(e) => {
-          pointers.delete(e.pointerId)
-          tap.current = undefined
-        }}
-        onPointerUp={(e) => {
-          pointers.delete(e.pointerId)
-          if (!tap.current) return
-          const p = tap.current
-          tap.current = undefined
-          const obj = objects.find((o) => o.id === p.id)
-          if (picking || !obj)
-            onPick({ level, ...orient({ x: x + p.x / scale, y: y + p.y / scale }, building.bearing) })
-          else if (inspectable(obj)) onPick(obj)
-          else if (obj.room) {
-            const parent = objects.find((o) => o.id === obj.room)
-            if (parent) onPick(parent)
+        onPointerDown={down}
+        onPointerMove={move}
+        onPointerUp={up}
+        onPointerCancel={release}
+        onLostPointerCapture={release}
+        onPointerOver={(e) => {
+          if (e.pointerType === 'mouse' && !start.current) {
+            const o = byId.get((e.target as Element).closest('[data-id]')?.getAttribute('data-id') || '')
+            onHover?.(o && inspectable(o) ? o.id : undefined)
           }
         }}
+        onPointerLeave={() => onHover?.(undefined)}
         onKeyDown={(e) => {
           switch (e.key) {
             case '+':
@@ -480,10 +647,10 @@ export default function MapView({
               navigate(0, -65)
               break
             case 'Home':
-              move(undefined)
+              setCamera(undefined)
               break
             case 'Enter':
-              onPick({ level, ...orient({ x, y }, building.bearing) })
+              if (!path) pick({ x: 0, y: 0 }, middle())
               break
             default:
               return
@@ -492,86 +659,99 @@ export default function MapView({
         }}
       >
         <g
-          transform={
-            'translate(' +
-            width / 2 +
-            ' ' +
-            height / 2 +
-            ') scale(' +
-            scale +
-            ') translate(' +
-            -x +
-            ' ' +
-            -y +
-            ') rotate(' +
-            -building.bearing +
-            ')'
-          }
+          transform={`translate(${view.x} ${view.y}) scale(${scale}) translate(${-x} ${-y}) rotate(${-angle})`}
         >
-          {objects.map((o) => (
-            <Glyph
-              key={o.id}
-              building={building}
-              o={o}
-              scale={scale}
-              active={o.id === selectedId}
-              focus={!!room && room.id === o.id}
-            />
-          ))}
-          {path && <RouteLine path={path} scale={scale} level={level} />}
-          {local && (!picked || (picked.kind !== 'room' && (picked.kind !== 'seat' || scale < 18))) && (
-            <g
-              transform={
-                'translate(' +
-                local.x +
-                ' ' +
-                local.y +
-                ') rotate(' +
-                building.bearing +
-                ') scale(' +
-                1 / scale +
-                ')'
-              }
-              pointerEvents="none"
-            >
-              <MapPin x={-16} y={-38} width={32} height={32} fill="var(--v-blue)" color="white" />
+          <Areas items={geo.areas} />
+          {marked.map(({ o, look }) => (
+            <g key={o.id} className={'v-match' + look}>
+              {shape(o)}
             </g>
-          )}
-        </g>
-      </svg>
-      {picking && <div className="v-target" aria-hidden="true" />}
-      <div className="v-controls">
-        <button onClick={toggle} aria-label={dark ? 'Светлая тема' : 'Тёмная тема'}>
-          {dark ? <Sun /> : <Moon />}
-        </button>
-        <div className="v-floors" aria-label="Этажи" role="group">
-          {levels.map((l) => (
-            <button
-              key={l}
-              aria-label={'Этаж ' + floor(l)}
-              aria-pressed={l === level}
-              onClick={() => changeLevel(l)}
-            >
-              {floor(l)}
-            </button>
           ))}
-        </div>
-        <div className="v-zoom">
-          <button aria-label="Приблизить" onClick={() => navigate(0, 0, 1.5)}>
-            <Plus />
-          </button>
-          <button aria-label="Отдалить" onClick={() => navigate(0, 0, 1 / 1.5)}>
-            <Minus />
-          </button>
-          <button aria-label="По центру" onClick={() => move(undefined)}>
-            <Maximize />
-          </button>
-        </div>
-      </div>
-      <div className="v-scale">
-        <span style={{ width: step * scale }} />
-        {step} м
-      </div>
+          <Furnishings items={seats} scale={scale} selected={active?.id} />
+        </g>
+        <Walls geo={geo} camera={camera} view={view} bearing={angle}>
+          {marked.map(({ o, look }) => (
+            <g key={o.id} className={'v-rim' + look} strokeWidth={2.75 / scale}>
+              {shape(o)}
+            </g>
+          ))}
+        </Walls>
+        {labels.map((l) => (
+          <Label key={l.o.id} b={building} l={l} hover={hover === l.o.id} />
+        ))}
+        {path && leg && <RouteOverlay path={path} index={i} points={points} />}
+        {spot && !path && <Pin {...project(spot)} />}
+        {!leg && <SeatNumbers items={seats} project={project} scale={scale} selected={active?.id} />}
+      </svg>
+      <>
+        {levels.length > 1 && (
+          <nav aria-label="Этажи" className="v-floors">
+            <ButtonGroup
+              label="Этаж"
+              orientation={tooShort ? 'horizontal' : 'vertical'}
+              size="lg"
+              elevation="low"
+            >
+              {levels.map((l) => (
+                <Button
+                  label={floorText(l) + (marks?.get(l) ? ', найдено: ' + marks.get(l) : '')}
+                  key={l}
+                  width={40}
+                  aria-pressed={l === level}
+                  variant={l === level ? 'primary' : 'secondary'}
+                  onClick={() => {
+                    changeLevel(l)
+                    setCamera(undefined)
+                  }}
+                >
+                  {floor(l)}
+                </Button>
+              ))}
+            </ButtonGroup>
+            {!tooShort &&
+              levels.map((l, i) =>
+                marks?.get(l) ? (
+                  <span
+                    key={l}
+                    className="v-floor-mark"
+                    style={{ top: `${(i * 100) / levels.length}%` }}
+                    aria-hidden="true"
+                  >
+                    {marks.get(l)}
+                  </span>
+                ) : null
+              )}
+          </nav>
+        )}
+        <HStack className="v-scale" gap={2} vAlign="center">
+          <svg width={step * scale + 2} height="8" aria-hidden="true">
+            <path d={'M1 2v5h' + step * scale + 'v-5'} fill="none" stroke="currentColor" strokeWidth="1.5" />
+          </svg>
+          <Text type="supporting">{step} м</Text>
+          <Text type="supporting">Неофициальный план</Text>
+        </HStack>
+        <nav className="v-zoom" aria-label="Масштаб">
+          <ButtonGroup
+            label="Масштаб"
+            orientation={tooShort ? 'horizontal' : 'vertical'}
+            size={tooShort ? 'md' : 'lg'}
+            elevation="low"
+          >
+            <IconButton label="Приблизить" icon={<Icon icon={Plus} />} onClick={() => navigate(0, 0, 1.35)} />
+            <IconButton
+              label="Отдалить"
+              icon={<Icon icon={Minus} />}
+              onClick={() => navigate(0, 0, 1 / 1.35)}
+            />
+            <IconButton
+              label="По центру"
+              icon={<Icon icon={Maximize} />}
+              onClick={() => setCamera(undefined)}
+            />
+          </ButtonGroup>
+        </nav>
+      </>
+      {children}
     </section>
   )
 }

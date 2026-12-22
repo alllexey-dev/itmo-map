@@ -60,6 +60,27 @@ func TestRequiresSessionOnEveryPlanRead(t *testing.T) {
 		t.Fatalf("missing mutation header: %d", w.Code)
 	}
 }
+func TestServesTheShellWithoutSession(t *testing.T) {
+	dist := t.TempDir()
+	for name, text := range map[string]string{"index.html": "<!doctype html>", "assets/app.js": "app", "img/icon.webp": "icon", "secret.txt": "no"} {
+		path := filepath.Join(dist, filepath.FromSlash(name))
+		if e := os.MkdirAll(filepath.Dir(path), 0o755); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.WriteFile(path, []byte(text), 0o600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	h := httpapi.Server{Gate: &access.Gate{}, Dist: dist}.Handler()
+	for path, want := range map[string]string{"/": "<!doctype html>", "/editor": "<!doctype html>", "/p/1302": "<!doctype html>", "/assets/app.js": "app", "/img/icon.webp": "icon"} {
+		if got := req(t, h, path, nil, nil, 200).Body.String(); got != want {
+			t.Fatalf("%s: %q", path, got)
+		}
+	}
+	for _, path := range []string{"/secret.txt", "/img/none.webp", "/img/..%2fsecret.txt", "/unknown"} {
+		req(t, h, path, nil, nil, 404)
+	}
+}
 func TestIdentityOnlyPairing(t *testing.T) {
 	var revoked, wrongClient atomic.Bool
 	tok := "iwc_" + strings.Repeat("x", 43)

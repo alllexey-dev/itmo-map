@@ -24,13 +24,18 @@ All JSON is UTF-8. [Go model](../internal/plan/model.go) and [TypeScript model](
 
 Geometry is already resolved for display. Each x,y is in metres east and south of the catalog origin. For a small campus use longitude = lon + x / (R * cos(lat)) and latitude = lat - y / R with angles in radians and R = 6378137 m. Convert degrees on input and output. A polygon uses absolute positions, a wall uses a segment, other objects use a center and dimensions. Angles are clockwise degrees. Levels retain source IDs (0 denotes the first floor); do not infer identity from numbering.
 
+A wall with a thickness h is a centre line. A wall without h is one side of a wall: sides that follow each other, the end of one being the start of the next, are its closed outline. The importer writes them this way. The web viewer joins them and fills the wall; a client that draws each segment as a line stays correct, and so does a plan whose sides do not close.
+
 Booking references contain numeric category and target and a confirmation flag. They are editorial links, not a promise of availability or authorization to book. Demo targets are fictional. No live occupancy, names of bookers, accounts, drafts, anchor metadata or template definitions belong in these files. Only publish approved, non-sensitive descriptions. Visibility windows affect presentation, not confidentiality.
 
 ## Browser routes
 
+Relative to the base the UI was built for (MAP_BASE, / by default).
+
 - /?building=demo opens the viewer.
 - /p/1302?building=demo opens a stable object ID, not a search by room number.
 - /?building=demo&level=2&x=3&y=4 links a floor point.
+- /?building=demo&focus=1302 opens the same object as the /p/ link.
 - /editor?building=demo&focus=1302 opens a private draft. Access depends on the authenticated role.
 
 The login page may load without a session. No plan, deep link or asset bypasses the web access check. A separate public mirror of the same files would NOT protect their contents; do not expose the output directory directly as an unauthenticated website.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import type { Building, MapObject as Item } from '../model'
 import { align, attach, copyGroup, descendants, removeObjects, transform, update, zero } from './geometry.ts'
 import { makeTemplate, place, readLibrary, resizeTemplate } from './library.ts'
-import { inView, pickWall, wallPath } from './rendering.ts'
+import { wallOutlines } from '../viewer/walls.ts'
 
 const room: Item = {
   id: 'room',
@@ -177,32 +177,35 @@ test('resizing a desk within an arrangement leaves other parts intact', () => {
   assert.equal(next.templates?.group.objects[1].w, seat.w)
 })
 
-test('25k segments are batched, culled and still individually editable at a shared boundary', () => {
-  const walls: Item[] = Array.from({ length: 25000 }, (_, i) => ({
-    id: 'wall-' + i,
-    kind: 'wall',
-    x: i + 0.5,
-    y: 0,
-    name: '',
-    level: 2,
-    polygon: [
-      { x: i, y: 0 },
-      { x: i + 1, y: 0 },
-    ],
-    props: { connects: 'north,south' },
-  }))
-  const all = wallPath(walls)
-  assert.equal((all.match(/M/g) || []).length, 25000)
-  const p = { x: 1000.5, y: 0.1 }
-  const visible = walls.filter(inView(p, 12, 10))
-  assert.equal(visible.length, 13)
-  const wall = pickWall(visible, p)!
-  assert.equal(wall.id, 'wall-1000')
-  const [door] = place({ ...fixture, objects: walls }, 'door', 2, p)
-  const moved = transform([...walls, door], [wall.id], { x: 0, y: 1 })
-  assert.equal(moved.at(-1)?.y, 1)
-  assert.equal(moved[1000].props?.connects, 'north,south')
-  assert.equal(moved[1001], walls[1001])
-  assert.equal(wallPath([moved[1000]]), 'M1000,1L1001,1')
-  assert.equal(wallPath([wall]), 'M1000,0L1001,0')
+test('25k edges join into outlines at once and stay individually editable', () => {
+  // Bars of four edges, the way the importer cuts them.
+  const walls: Item[] = Array.from({ length: 25000 }, (_, i) => {
+    const x = (i >> 2) * 2
+    const ring = [
+      { x, y: 0 },
+      { x, y: 0.2 },
+      { x: x + 1.5, y: 0.2 },
+      { x: x + 1.5, y: 0 },
+    ]
+    const [a, b] = [ring[i % 4], ring[(i + 1) % 4]]
+    return {
+      id: 'wall-' + i,
+      kind: 'wall',
+      x: (a.x + b.x) / 2,
+      y: (a.y + b.y) / 2,
+      name: '',
+      level: 2,
+      polygon: [a, b],
+      props: { connects: 'north,south' },
+    }
+  })
+  const started = performance.now()
+  assert.equal(wallOutlines(walls).length, 6250)
+  assert.ok(performance.now() - started < 3000)
+  const [door] = place({ ...fixture, objects: walls }, 'door', 2, { x: 2000.7, y: 0.3 })
+  assert.equal(door.anchor?.id, 'wall-4001')
+  const moved = transform([...walls, door], ['wall-4001'], { x: 0, y: 1 })
+  assert.equal(moved.at(-1)?.y, 1.2)
+  assert.equal(moved[4001].props?.connects, 'north,south')
+  assert.equal(moved[4002], walls[4002])
 })

@@ -147,6 +147,19 @@ func TestReadStitchesAcrossBufferedSeams(t *testing.T) {
 	if b.Nodes[0].Object == "" || !b.Nodes[1].Private || b.Edges[0].StepFree || b.Edges[0].Kind != "yard" || b.Edges[0].Weight != 5 {
 		t.Fatal("lost access or graph semantics")
 	}
+	// The browser joins the edges of a wall back into its outline, so they
+	// have to follow each other and to end exactly where the next one starts.
+	var edges []plan.Object
+	for _, o := range b.Objects {
+		if o.Kind == "wall" {
+			edges = append(edges, o)
+		}
+	}
+	for i, o := range edges {
+		if next := edges[(i+1)%len(edges)]; len(o.Polygon) != 2 || o.Polygon[1] != next.Polygon[0] || o.W != 0 || o.H != 0 {
+			t.Fatalf("wall edge %d does not lead to the next one: %+v %+v", i, o, next)
+		}
+	}
 	var named, anonymous bool
 	for _, o := range b.Objects {
 		if o.Kind != "room" {
