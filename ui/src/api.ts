@@ -4,7 +4,8 @@ export type Actor = { role: 'viewer' | 'editor' | 'moderator' | 'admin'; demo: b
 export type Report = { errors: string[]; warnings: string[] }
 export type Work = {
   reviews?: string[]
-  draft: { version: number; base: number; plan: Building }
+  /** `over` names the published plan the draft was read against. */
+  draft: { version: number; base: number; over: string; plan: Building }
   current: Building
   source?: Building
   revision: number

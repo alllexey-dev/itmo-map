@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -49,7 +50,7 @@ func req(t *testing.T, h http.Handler, path string, body any, cookie *http.Cooki
 }
 func TestRequiresSessionOnEveryPlanRead(t *testing.T) {
 	h := httpapi.Server{Gate: &access.Gate{}}.Handler()
-	for _, p := range []string{"/api/me", "/api/work/demo", "/app/v2/manifest.json", "/app/v2/files/" + strings.Repeat("a", 64) + ".json"} {
+	for _, p := range []string{"/api/me", "/api/work/demo", "/api/work/demo/plan/x", "/app/v2/manifest.json", "/app/v2/files/" + strings.Repeat("a", 64) + ".json"} {
 		req(t, h, p, nil, nil, 401)
 	}
 	req(t, h, "/api/work/demo", map[string]string{"action": "publish"}, nil, 401)
@@ -99,6 +100,7 @@ func TestServiceOfTheSite(t *testing.T) {
 			t.Fatalf("%s: %s", name, got)
 		}
 		ask(c.secret, "/api/work/demo", c.headers, 403)
+		ask(c.secret, "/api/work/demo/plan/x", c.headers, 403)
 		ask(c.secret, "/app/v2/manifest.json", c.headers, 200)
 	}
 	h := httpapi.Server{Gate: &access.Gate{Site: true, Secret: "s"}, Root: root}.Handler()
@@ -240,13 +242,34 @@ func TestPublishLifecycle(t *testing.T) {
 	}
 	h := httpapi.Server{Gate: &access.Gate{Demo: true}, Store: db, Root: root}.Handler()
 	const path = "/api/work/demo"
-	get := func() workspace.Draft {
-		var w struct{ Draft workspace.Draft }
-		r := req(t, h, path, nil, nil, 200)
-		if e = json.Unmarshal(r.Body.Bytes(), &w); e != nil {
+	type delta struct {
+		Plan    plan.Delta `json:"plan"`
+		Base    int        `json:"base"`
+		Version int        `json:"version"`
+		Over    string     `json:"over"`
+	}
+	ask := func() (delta, plan.Building) {
+		var w struct{ Draft delta }
+		if e = json.Unmarshal(req(t, h, path, nil, nil, 200).Body.Bytes(), &w); e != nil {
 			t.Fatal(e)
 		}
-		return w.Draft
+		var current plan.Building
+		r := req(t, h, path+"/plan/"+w.Draft.Over, nil, nil, 200)
+		if got := r.Header().Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
+			t.Fatalf("published plan: %q", got)
+		}
+		if e = json.Unmarshal(r.Body.Bytes(), &current); e != nil {
+			t.Fatal(e)
+		}
+		return w.Draft, current
+	}
+	get := func() workspace.Draft {
+		d, current := ask()
+		b, err := d.Plan.Apply(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return workspace.Draft{Plan: b, Base: d.Base, Version: d.Version}
 	}
 	read := func() publish.Entry {
 		var m publish.Manifest
@@ -265,7 +288,31 @@ func TestPublishLifecycle(t *testing.T) {
 	if read().Revision != 1 || get().Version != 1 {
 		t.Fatal("save must not publish")
 	}
-	release := map[string]any{"action": "publish", "version": 1, "base": 1, "confirm": true}
+	stale := req(t, h, path+"/plan/"+strings.Repeat("a", 64), nil, nil, 409)
+	if got := stale.Header().Get("Cache-Control"); strings.Contains(got, "immutable") {
+		t.Fatalf("a refused plan is cached: %q", got)
+	}
+	// The next save sends only what differs from the published plan.
+	edit, current := ask()
+	if len(edit.Plan.Objects) != 2 {
+		t.Fatalf("one new object takes %d items", len(edit.Plan.Objects))
+	}
+	want := get().Plan
+	want.Name = "Renamed"
+	if edit.Plan, e = plan.Since(current, want); e != nil {
+		t.Fatal(e)
+	}
+	wrong := edit
+	wrong.Over = strings.Repeat("a", 64)
+	req(t, h, path, map[string]any{"action": "save", "draft": wrong}, nil, 409)
+	wrong = edit
+	wrong.Over = ""
+	req(t, h, path, map[string]any{"action": "save", "draft": wrong}, nil, 422)
+	req(t, h, path, map[string]any{"action": "save", "draft": edit}, nil, 200)
+	if got := get(); got.Version != 2 || !reflect.DeepEqual(got.Plan, want) {
+		t.Fatalf("saved by difference: version %d", got.Version)
+	}
+	release := map[string]any{"action": "publish", "version": 2, "base": 1, "confirm": true}
 	req(t, h, path, release, nil, 200)
 	req(t, h, path, release, nil, 409)
 	second := read()

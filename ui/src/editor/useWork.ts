@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type Report, type Work } from '../api'
 import type { Building } from '../model'
+import { expand, since, whole, type Delta } from './delta.ts'
 
 export type Action = 'publish' | 'submit' | 'take' | 'discard' | 'rollback' | 'revert'
+
+/** Plans come as differences from the published one, `draft.over`, which the browser keeps. */
+type Answer = Omit<Work, 'draft' | 'current' | 'source'> & {
+  draft: Omit<Work['draft'], 'plan'> & { plan: Delta }
+  source?: Delta
+}
 
 /** The draft of one building: it is loaded, saves itself after every edit and is published from here. */
 export function useWork(id: string) {
@@ -20,14 +27,11 @@ export function useWork(id: string) {
   const isStale = !!work && work.draft.base !== work.revision
 
   const read = useCallback(async () => {
-    const next = await api<Work>(endpoint)
-    // Go writes empty lists as null.
-    const plan = next.draft.plan
-    plan.objects ??= []
-    plan.nodes ??= []
-    plan.edges ??= []
-    plan.types ??= {}
-    setWork(next)
+    const answer = await api<Answer>(endpoint)
+    const current = whole(await api<Building>(`${endpoint}/plan/${answer.draft.over}`))
+    const plan = expand(current, answer.draft.plan)
+    const source = answer.source && expand(current, answer.source)
+    setWork({ ...answer, current, source, draft: { ...answer.draft, plan } })
     setBuilding(plan)
     setEpoch((n) => n + 1)
     setError('')
@@ -42,7 +46,10 @@ export function useWork(id: string) {
     setSaving(true)
     try {
       const draft = { ...work.draft, plan: building }
-      const saved = await api<{ version: number; report: Report }>(endpoint, { action: 'save', draft })
+      const saved = await api<{ version: number; report: Report }>(endpoint, {
+        action: 'save',
+        draft: { ...draft, plan: since(work.current, building) },
+      })
       setWork({ ...work, draft: { ...draft, version: saved.version }, report: saved.report })
       setError('')
     } catch (e) {

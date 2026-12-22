@@ -3,8 +3,10 @@
 package httpapi
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -120,6 +122,7 @@ func (s Server) Handler() http.Handler {
 		http.ServeFile(w, r, filepath.Join(s.Root, "files", name))
 	})
 	secure("GET /api/work/{id}", true, s.work)
+	secure("GET /api/work/{id}/plan/{hash}", true, s.published)
 	secure("POST /api/work/{id}", true, s.update)
 	// The shell of the page and its icon show nothing of the plans.
 	for _, dir := range []string{"assets", "img"} {
@@ -161,6 +164,36 @@ func (s Server) Handler() http.Handler {
 	})
 }
 
+// encoded is the plan editors work against and the name of its content.
+func encoded(b plan.Building) ([]byte, string, error) {
+	raw, e := json.Marshal(b)
+	return raw, fmt.Sprintf("%x", sha256.Sum256(raw)), e
+}
+
+// published gives the whole current plan. Its address changes with the content, so the browser
+// keeps it: opening the editor again and saving move only the edits.
+func (s Server) published(w http.ResponseWriter, r *http.Request, a access.Actor) {
+	v, e := s.Store.Get(r.Context(), r.PathValue("id"))
+	if e == nil && v.Withdrawn {
+		e = workspace.ErrWithdrawn
+	}
+	var raw []byte
+	var hash string
+	if e == nil {
+		raw, hash, e = encoded(v.Current().Plan)
+	}
+	if e == nil && hash != r.PathValue("hash") {
+		e = workspace.ErrStale
+	}
+	if e != nil {
+		fail(w, e)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(raw)
+}
+
 func (s Server) work(w http.ResponseWriter, r *http.Request, a access.Actor) {
 	v, e := s.Store.Get(r.Context(), r.PathValue("id"))
 	if e != nil {
@@ -177,7 +210,26 @@ func (s Server) work(w http.ResponseWriter, r *http.Request, a access.Actor) {
 		h := v.History[i]
 		history = append(history, map[string]any{"number": h.Number, "when": h.When, "note": h.Note})
 	}
-	result := map[string]any{"draft": d, "current": v.Current().Plan, "revision": v.Current().Number, "history": history, "source": v.Source, "conflicts": v.Conflicts, "report": plan.Validate(d.Plan)}
+	current := v.Current().Plan
+	_, hash, e := encoded(current)
+	if e != nil {
+		fail(w, e)
+		return
+	}
+	edits, e := plan.Since(current, d.Plan)
+	if e != nil {
+		fail(w, e)
+		return
+	}
+	result := map[string]any{"draft": draft{edits, d.Base, d.Version, hash}, "revision": v.Current().Number, "history": history, "conflicts": v.Conflicts, "report": plan.Validate(d.Plan)}
+	if v.Source != nil {
+		source, e := plan.Since(current, *v.Source)
+		if e != nil {
+			fail(w, e)
+			return
+		}
+		result["source"] = source
+	}
 	if a.CanPublish() {
 		ids := []string{}
 		for _, review := range v.Reviews {
@@ -188,15 +240,43 @@ func (s Server) work(w http.ResponseWriter, r *http.Request, a access.Actor) {
 	send(w, 200, result)
 }
 
+// draft is a workspace.Draft on the wire: its plan is written against the published one, Over.
+type draft struct {
+	Plan    plan.Delta `json:"plan"`
+	Base    int        `json:"base"`
+	Version int        `json:"version"`
+	Over    string     `json:"over,omitempty"`
+}
+
+// read restores the draft. Without Over the plan is a whole one.
+func (d draft) read(current plan.Building) (workspace.Draft, error) {
+	base := plan.Building{}
+	if d.Over != "" {
+		_, hash, e := encoded(current)
+		if e != nil {
+			return workspace.Draft{}, e
+		}
+		if hash != d.Over {
+			return workspace.Draft{}, workspace.ErrStale
+		}
+		base = current
+	}
+	b, e := d.Plan.Apply(base)
+	if e != nil {
+		return workspace.Draft{}, workspace.ErrInvalid
+	}
+	return workspace.Draft{Plan: b, Base: d.Base, Version: d.Version}, nil
+}
+
 type change struct {
-	Request string           `json:"request"`
-	Action  string           `json:"action"`
-	Draft   *workspace.Draft `json:"draft"`
-	Version int              `json:"version"`
-	Base    int              `json:"base"`
-	To      int              `json:"to"`
-	Confirm bool             `json:"confirm"`
-	Note    string           `json:"note"`
+	Request string `json:"request"`
+	Action  string `json:"action"`
+	Draft   *draft `json:"draft"`
+	Version int    `json:"version"`
+	Base    int    `json:"base"`
+	To      int    `json:"to"`
+	Confirm bool   `json:"confirm"`
+	Note    string `json:"note"`
 }
 
 func (s Server) update(w http.ResponseWriter, r *http.Request, a access.Actor) {
@@ -226,7 +306,10 @@ func (s Server) update(w http.ResponseWriter, r *http.Request, a access.Actor) {
 			if c.Draft == nil {
 				return workspace.ErrInvalid
 			}
-			d := *c.Draft
+			d, err := c.Draft.read(v.Current().Plan)
+			if err != nil {
+				return err
+			}
 			if err := v.Save(a.ID, d, a.Role == "admin"); err != nil {
 				return err
 			}
