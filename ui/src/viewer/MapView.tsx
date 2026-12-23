@@ -464,13 +464,7 @@ export default function MapView({
     if (current) return cameraFor({ ...orient(current, -angle), w: 0, h: 0 }, view, 'point')
     return cameraFor(geo.extent, view, 'overview')
   }, [context, current, room, i, geo, leg, view, angle, routeLegs, spot])
-  const focusKey = [
-    building.id,
-    level,
-    overview,
-    leg ? leg.nodes[0].id : '',
-    leg?.nodes.at(-1)?.id,
-  ].join(':')
+  const focusKey = [building.id, overview].join(':')
   const [manual, setCamera] = useState<Held & { key: string }>()
   const camera = manual?.key === focusKey ? hold(manual, view) : focusBox
   const { x, y, scale } = camera
@@ -478,8 +472,8 @@ export default function MapView({
   const touch = useRef(new Map<number, Point>())
   const start = useRef<(Point & { id?: string }) | null>(null)
   const currentNav = useRef({ view, geo, focusKey })
-  // Selecting a place or closing it leaves the plan where it is; the viewer asks to go there by `overview`.
-  const about = context?.id ?? (spot && spot.x + ',' + spot.y)
+  // Another floor, a place selected or closed: the plan stays where it is; the viewer asks to go there by `overview`.
+  const about = [level, i, context?.id ?? (spot && spot.x + ',' + spot.y)].join(':')
   const last = useRef({ focusKey, about, value: camera, at: view })
   useLayoutEffect(() => {
     const was = last.current
@@ -500,9 +494,10 @@ export default function MapView({
     const box = geo.extent
     const newX = c.x + cx / c.scale - (cx + dx) / s,
       newY = c.y + cy / c.scale - (cy + dy) / s
+    // A camera kept from a larger floor may look past this one: it comes back at its own pace.
     const next = {
-      x: clamp(newX, box.x - box.w / 2, box.x + box.w / 2),
-      y: clamp(newY, box.y - box.h / 2, box.y + box.h / 2),
+      x: clamp(newX, Math.min(c.x, box.x - box.w / 2), Math.max(c.x, box.x + box.w / 2)),
+      y: clamp(newY, Math.min(c.y, box.y - box.h / 2), Math.max(c.y, box.y + box.h / 2)),
       scale: s,
     }
     cameraRef.current = next
@@ -709,10 +704,7 @@ export default function MapView({
                   width={40}
                   aria-pressed={l === level}
                   variant={l === level ? 'primary' : 'secondary'}
-                  onClick={() => {
-                    changeLevel(l)
-                    setCamera(undefined)
-                  }}
+                  onClick={() => changeLevel(l)}
                 >
                   {floor(l)}
                 </Button>

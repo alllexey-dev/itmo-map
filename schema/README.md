@@ -1,6 +1,6 @@
 # Building bundle v2
 
-The publishing unit is a building. The API root is /app/v2/. An authenticated browser fetches manifest.json and resolves file paths relative to that root, not relative to the current page. This is a new interchange format, not a drop-in v1 MBTiles archive. Native adoption is separate.
+The publishing unit is a building. The API root is /app/v2/. A browser fetches manifest.json (after a sign-in when the map runs on its own domain) and resolves file paths relative to that root, not relative to the current page. This is a new interchange format, not a drop-in v1 MBTiles archive. The apps of ITMO.Widgets read it natively (ITMO.Widgets ADR 0053).
 
 ## Manifest
 
@@ -38,4 +38,4 @@ Relative to the base the UI was built for (MAP_BASE, / by default).
 - /?building=demo&focus=1302 opens the same object as the /p/ link.
 - /editor?building=demo&focus=1302 opens a private draft. Access depends on the authenticated role.
 
-The login page may load without a session. No plan, deep link or asset bypasses the web access check. A separate public mirror of the same files would NOT protect their contents; do not expose the output directory directly as an unauthenticated website.
+As a service of the site (MAP_ACCESS=site) the viewer, the manifest and the files are public; only /editor needs a role. On its own domain the page shell loads without a session, but no plan, deep link or asset bypasses the sign-in; a separate public mirror of the same files would NOT protect their contents.
