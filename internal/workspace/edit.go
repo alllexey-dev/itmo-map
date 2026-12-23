@@ -53,6 +53,23 @@ func (s *State) Append(b plan.Building, note, origin string) error {
 	}
 	return nil
 }
+
+// Put adds objects to the published plan; one with a known ID replaces it.
+func (s *State) Put(objects []plan.Object, note string) error {
+	if s.Current().Number == 0 {
+		return ErrMissing
+	}
+	next := s.Current().Plan
+	next.Objects = slices.Clone(next.Objects)
+	for _, o := range objects {
+		if i := slices.IndexFunc(next.Objects, func(v plan.Object) bool { return v.ID == o.ID }); i >= 0 {
+			next.Objects[i] = o
+		} else {
+			next.Objects = append(next.Objects, o)
+		}
+	}
+	return s.Append(next, note, "")
+}
 func (s *State) Release(actor string, base, version int, note string) error {
 	d, ok := s.Drafts[actor]
 	if !ok || version != d.Version || base != d.Base || base != s.Current().Number {

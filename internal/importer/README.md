@@ -36,6 +36,14 @@ For updates, add `-modes /path/to/modes.json`. Keys in decreasing priority are t
 }
 ```
 
+## Put prepared objects on a plan
+
+Furniture and seats prepared outside the editor, for example from a measured sketch, go straight into the published plan. The file is a list of objects of the plan with stable IDs, so a corrected file can be put again: a known ID is replaced. Unlike the editor's JSON import it keeps the confirmed booking targets, so check them first.
+
+```sh
+./scripts/local put -id kron -path /path/to/objects.json -note "Seats of 1302"
+```
+
 ## What is recovered
 
 - Read the highest zoom only. Both plain and gzip vector tiles are supported. Limits include 12,000 tiles, 2 MiB per tile, 128 MiB of decoded tile bytes, 128 MiB for the archive and extracted database, 16 MiB for the graph and 50,000 nodes.

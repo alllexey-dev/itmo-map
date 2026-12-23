@@ -38,14 +38,15 @@ func value(key, def string) string {
 }
 func run() error {
 	if len(os.Args) < 2 {
-		return errors.New("usage: itmo-map serve|import|rebuild|withdraw [flags]")
+		return errors.New("usage: itmo-map serve|import|put|rebuild|withdraw [flags]")
 	}
 	command := os.Args[1]
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	demoMode := flags.Bool("demo", false, "local loopback only, synthetic administrator")
 	addr := flags.String("addr", "127.0.0.1:8743", "listen address")
-	path := flags.String("path", "", "permitted archive or web tree")
+	path := flags.String("path", "", "permitted archive or web tree; put: JSON list of objects")
 	modes := flags.String("modes", "", "JSON map of import modes")
+	note := flags.String("note", "", "put: what changed, for the history")
 	var meta plan.Building
 	flags.StringVar(&meta.ID, "id", "", "stable internal building ID")
 	flags.StringVar(&meta.Name, "name", "", "building name")
@@ -67,7 +68,7 @@ func run() error {
 		return errors.New("cannot open storage; check DATABASE_URL, connectivity and schema privileges")
 	}
 	defer db.Close()
-	if command == "import" || command == "withdraw" {
+	if command == "import" || command == "put" || command == "withdraw" {
 		if !regexp.MustCompile("^[A-Za-z0-9_-]{1,80}$").MatchString(meta.ID) || meta.ID == "demo" {
 			return errors.New("provide a stable non-demo building -id")
 		}
@@ -77,6 +78,16 @@ func run() error {
 		return db.Rebuild(ctx)
 	case "withdraw":
 		return db.Withdraw(ctx, meta.ID)
+	case "put":
+		raw, err := os.ReadFile(*path)
+		if err != nil {
+			return err
+		}
+		var objects []plan.Object
+		if err = json.Unmarshal(raw, &objects); err != nil {
+			return err
+		}
+		return db.Change(ctx, meta.ID, true, func(v *workspace.State) error { return v.Put(objects, *note) })
 	case "import":
 		rules := map[string]string{}
 		if *modes != "" {

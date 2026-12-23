@@ -100,3 +100,30 @@ func TestReviewDoesNotTrackNewerDraft(t *testing.T) {
 		t.Fatal("review changed after submission")
 	}
 }
+
+func TestPutAddsAndReplaces(t *testing.T) {
+	s := workspace.State{}
+	if err := s.Put(nil, ""); !errors.Is(err, workspace.ErrMissing) {
+		t.Fatal("objects put on a missing plan")
+	}
+	if err := s.Append(demo.Building(), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	before := s.Current().Plan.Objects
+	moved := before[0]
+	moved.Name = "Moved"
+	if err := s.Put([]plan.Object{moved, {ID: "new", Kind: "socket", Level: 2, W: .3, H: .3}}, "note"); err != nil {
+		t.Fatal(err)
+	}
+	r := s.Current()
+	if r.Number != 2 || r.Note != "note" || len(r.Plan.Objects) != len(before)+1 || r.Plan.Objects[0].Name != "Moved" {
+		t.Fatal("objects not put")
+	}
+	if s.History[0].Plan.Objects[0].Name == "Moved" {
+		t.Fatal("history changed")
+	}
+	twin := plan.Object{ID: "twin", Kind: "seat", Level: 2, Room: "1302", Name: "1", W: .5, H: .5}
+	if err := s.Put([]plan.Object{twin}, ""); !errors.Is(err, workspace.ErrInvalid) || s.Current().Number != 2 {
+		t.Fatal("invalid plan published")
+	}
+}
