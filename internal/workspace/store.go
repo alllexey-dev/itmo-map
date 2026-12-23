@@ -47,6 +47,16 @@ func (s State) Current() Revision {
 	}
 	return Revision{}
 }
+
+// A state is read and written whole, so it is json: parsing one into jsonb takes PostgreSQL hundreds of megabytes,
+// more than its container has. Tables made before that are converted once.
+const schema = `CREATE TABLE IF NOT EXISTS map_buildings (id text PRIMARY KEY, state json NOT NULL);
+DO $$ BEGIN
+	IF (SELECT atttypid = 'jsonb'::regtype FROM pg_attribute WHERE attrelid = 'map_buildings'::regclass AND attname = 'state') THEN
+		ALTER TABLE map_buildings ALTER state TYPE json USING state::text::json;
+	END IF;
+END $$`
+
 func Open(ctx context.Context, url, root string) (*Store, error) {
 	if url == "" || root == "" {
 		return nil, errors.New("set DATABASE_URL and output root")
@@ -55,8 +65,7 @@ func Open(ctx context.Context, url, root string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = db.Exec(ctx, "CREATE TABLE IF NOT EXISTS map_buildings (id text PRIMARY KEY, state jsonb NOT NULL)")
-	if err != nil {
+	if _, err = db.Exec(ctx, schema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -111,7 +120,7 @@ func (s *Store) Rebuild(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(134412)"); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, "SELECT id,state->>'withdrawn'='true',state->'history'->-1 FROM map_buildings ORDER BY id")
+		rows, err := tx.Query(ctx, "SELECT id,state->>'withdrawn'='true',state#>'{history,-1}' FROM map_buildings ORDER BY id")
 		if err != nil {
 			return err
 		}

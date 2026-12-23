@@ -225,6 +225,11 @@ func TestPublishLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer conn.Exec(ctx, "drop schema "+schema+" cascade")
+	// The table as it was made before its state became json: opening the store converts it and keeps the plans.
+	old := schema + ".map_buildings"
+	if _, e = conn.Exec(ctx, "create table "+old+" (id text primary key, state jsonb not null); insert into "+old+` values ('old', '{"withdrawn":true}')`); e != nil {
+		t.Fatal(e)
+	}
 	delim := "?"
 	if strings.Contains(url, "?") {
 		delim = "&"
@@ -235,6 +240,13 @@ func TestPublishLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer db.Close()
+	var kind string
+	if e = conn.QueryRow(ctx, "select pg_typeof(state)::text from "+old).Scan(&kind); e != nil || kind != "json" {
+		t.Fatal(kind, e)
+	}
+	if v, e := db.Get(ctx, "old"); e != nil || !v.Withdrawn {
+		t.Fatal("plans lost", e)
+	}
 	b := demo.Building()
 	b.Templates = map[string]plan.Template{"private": {Name: "private-draft-only"}}
 	if e = db.Change(ctx, b.ID, true, func(v *workspace.State) error { return v.Append(b, "first", "") }); e != nil {
